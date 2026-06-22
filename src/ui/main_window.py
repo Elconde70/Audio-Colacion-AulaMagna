@@ -7,10 +7,12 @@ from tkinter import filedialog, messagebox
 
 import customtkinter as ctk
 
-from src.audio.audio_validator import AudioValidationError, validate_mp3
+from src.audio.audio_validator import AudioValidationError, validate_playable_mp3
 from src.audio.player import AudioPlayer
+from src.core.play_command_guard import PlayCommandGuard
 from src.core.state_machine import SongState, SystemState
 from src.storage.config_repository import ConfigRepository
+from src.storage.log_service import LogService
 from src.ui import theme
 from src.ui.song_row import SongRow
 
@@ -18,6 +20,7 @@ from src.ui.song_row import SongRow
 class AudioColacionApp(ctk.CTk):
     MIN_SONGS = 1
     MAX_SONGS = 30
+    PLAY_LOCK_MS = 1000
 
     def __init__(self) -> None:
         super().__init__()
@@ -29,15 +32,25 @@ class AudioColacionApp(ctk.CTk):
         self.configure(fg_color=theme.BACKGROUND)
         self.player: AudioPlayer | None = None
         self.config_repository = ConfigRepository(theme.ROOT_DIR / "config" / "app_config.json")
+        self.log_service = LogService(theme.ROOT_DIR / "logs" / "actividad.log")
+        self.play_command_guard = PlayCommandGuard()
         self.rows: list[SongRow] = []
         self.active_row: SongRow | None = None
         self._volume_var = ctk.IntVar(value=80)
         self._count_var = ctk.StringVar(value="8")
+        self._event_name = "Colación Aula Magna"
         self._system_status_var = ctk.StringVar(value="LISTO PARA OPERAR")
+        self._validation_summary_var = ctk.StringVar(value="Sin configuración cargada")
+        self._always_visible_var = ctk.BooleanVar(value=False)
+        self._is_fullscreen = False
         self._logo_image: ctk.CTkImage | None = None
         self._build_layout()
         self._initialize_player()
-        self.generate_rows()
+        self._restore_saved_configuration()
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+        self.bind("<Escape>", self._exit_fullscreen)
+        self.bind("<F11>", lambda _event: self._toggle_fullscreen())
+        self._log("INICIO_APLICACION", "Sistema preparado para operación manual")
         self.after(450, self._monitor_playback)
 
     def _build_layout(self) -> None:
@@ -81,6 +94,28 @@ class AudioColacionApp(ctk.CTk):
                                           state="disabled")
         self.reset_button.pack(side="right", padx=8)
 
+        validation_bar = ctk.CTkFrame(self, fg_color=theme.CELESTE_SOFT, corner_radius=10)
+        validation_bar.pack(fill="x", padx=24, pady=(0, 12))
+        ctk.CTkLabel(validation_bar, textvariable=self._validation_summary_var, text_color=theme.AZUL,
+                     font=(theme.FONT, 13, "bold")).pack(side="left", padx=16, pady=8)
+        ctk.CTkButton(validation_bar, text="Verificar audios", width=135, fg_color=theme.SURFACE,
+                      hover_color=theme.CELESTE, text_color=theme.AZUL,
+                      command=lambda: self._validate_configuration(show_message=True)).pack(side="right", padx=8, pady=6)
+
+        view_bar = ctk.CTkFrame(self, fg_color=theme.SURFACE, corner_radius=10, border_width=1, border_color=theme.BORDER)
+        view_bar.pack(fill="x", padx=24, pady=(0, 12))
+        ctk.CTkLabel(view_bar, text="Modo operativo", text_color=theme.AZUL,
+                     font=(theme.FONT, 13, "bold")).pack(side="left", padx=16, pady=7)
+        ctk.CTkButton(view_bar, text="Maximizar", width=100, fg_color=theme.CELESTE_SOFT, hover_color=theme.CELESTE,
+                      text_color=theme.AZUL, command=self._maximize_window).pack(side="right", padx=(4, 10), pady=6)
+        self.fullscreen_button = ctk.CTkButton(view_bar, text="Pantalla completa", width=154,
+                                               fg_color=theme.CELESTE_SOFT, hover_color=theme.CELESTE,
+                                               text_color=theme.AZUL, command=self._toggle_fullscreen)
+        self.fullscreen_button.pack(side="right", padx=4, pady=6)
+        ctk.CTkCheckBox(view_bar, text="Siempre visible", variable=self._always_visible_var,
+                        command=self._toggle_always_visible, fg_color=theme.AZUL, hover_color=theme.AZUL_HOVER,
+                        text_color=theme.AZUL).pack(side="right", padx=12, pady=6)
+
         self.rows_container = ctk.CTkScrollableFrame(self, fg_color=theme.SURFACE_SOFT, corner_radius=12,
                                                       border_width=1, border_color=theme.BORDER)
         self.rows_container.pack(fill="both", expand=True, padx=24, pady=(0, 24))
@@ -102,9 +137,10 @@ class AudioColacionApp(ctk.CTk):
         except RuntimeError as exc:
             self.player = None
             self._set_system_state(SystemState.LISTO, "AUDIO NO DISPONIBLE")
+            self._log("ERROR_AUDIO", str(exc))
             messagebox.showwarning("Salida de audio", str(exc))
 
-    def generate_rows(self) -> None:
+    def generate_rows(self, persist: bool = True) -> None:
         try:
             count = int(self._count_var.get())
             if not self.MIN_SONGS <= count <= self.MAX_SONGS:
@@ -122,7 +158,8 @@ class AudioColacionApp(ctk.CTk):
             row = SongRow(self.rows_container, number, self.choose_file, self.play_row, self.stop_row)
             row.pack(fill="x", padx=12, pady=6)
             self.rows.append(row)
-        self._save_basic_configuration()
+        if persist:
+            self._save_basic_configuration()
         self._set_system_state(SystemState.LISTO, "LISTO PARA OPERAR")
 
     def choose_file(self, row: SongRow) -> None:
@@ -131,10 +168,13 @@ class AudioColacionApp(ctk.CTk):
         if not selected:
             return
         try:
-            row.choose_file(validate_mp3(Path(selected)))
+            row.choose_file(validate_playable_mp3(Path(selected)).path)
             self._save_basic_configuration()
+            self._validate_configuration()
+            self._log("ARCHIVO_SELECCIONADO", f"Canción {row.number}: {row.path}")
         except AudioValidationError as exc:
             row.set_state(SongState.ERROR)
+            self._log("ERROR_ARCHIVO", f"Canción {row.number}: {exc}")
             messagebox.showerror("Archivo inválido", str(exc))
 
     def play_row(self, row: SongRow) -> None:
@@ -143,8 +183,11 @@ class AudioColacionApp(ctk.CTk):
         if not self.player:
             messagebox.showerror("Audio no disponible", "No se pudo inicializar la salida de audio de Windows.")
             return
-        row.set_play_enabled(False)
-        self.after(600, lambda: row.set_play_enabled(not self.player.emergency_active))
+        if not self.play_command_guard.try_accept():
+            self._log("PLAY_BLOQUEADO", f"Canción {row.number}: intervalo de seguridad activo")
+            return
+        self._set_play_controls_enabled(False)
+        self.after(self.PLAY_LOCK_MS, self._release_play_controls)
         try:
             if self.active_row and self.active_row is not row:
                 self.active_row.set_state(SongState.DETENIDA)
@@ -152,17 +195,20 @@ class AudioColacionApp(ctk.CTk):
             self.active_row = row
             row.set_state(SongState.REPRODUCIENDO)
             self._set_system_state(SystemState.REPRODUCIENDO, f"REPRODUCIENDO · CANCIÓN {row.number}")
+            self._log("PLAY", f"Canción {row.number}: {row.path}")
         except (RuntimeError, AudioValidationError) as exc:
             row.set_state(SongState.ERROR)
+            self._log("ERROR_PLAY", f"Canción {row.number}: {exc}")
             messagebox.showerror("No se pudo reproducir", str(exc))
 
     def stop_row(self, row: SongRow) -> None:
         if self.active_row is row:
-            self.stop_all()
+            self.stop_all(action="STOP_CANCION", detail=f"Canción {row.number}: {row.path}")
         elif row.path:
             row.set_state(SongState.DETENIDA)
+            self._log("STOP_CANCION", f"Canción {row.number}: no estaba en reproducción")
 
-    def stop_all(self) -> None:
+    def stop_all(self, action: str = "STOP_GENERAL", detail: str = "Detención solicitada por el operador") -> None:
         if self.player:
             self.player.stop()
         if self.active_row:
@@ -170,6 +216,7 @@ class AudioColacionApp(ctk.CTk):
             self.active_row = None
         if not self.player or not self.player.emergency_active:
             self._set_system_state(SystemState.LISTO, "DETENIDO · LISTO PARA OPERAR")
+        self._log(action, detail)
 
     def emergency(self) -> None:
         if self.player:
@@ -181,14 +228,20 @@ class AudioColacionApp(ctk.CTk):
             row.set_play_enabled(False)
         self.reset_button.configure(state="normal")
         self._set_system_state(SystemState.EMERGENCIA, "EMERGENCIA · REPRODUCCIÓN BLOQUEADA")
+        self._log("EMERGENCIA", "Audio detenido y nuevas reproducciones bloqueadas")
 
     def reset_emergency(self) -> None:
         if self.player:
             self.player.reset_emergency()
+            if self.player.is_playing():
+                self._set_system_state(SystemState.EMERGENCIA, "EMERGENCIA · AUDIO AÚN ACTIVO")
+                self._log("ERROR_RESTABLECIMIENTO", "El audio continuó activo después del restablecimiento")
+                return
         for row in self.rows:
             row.set_play_enabled(True)
         self.reset_button.configure(state="disabled")
         self._set_system_state(SystemState.LISTO, "SISTEMA RESTABLECIDO · LISTO")
+        self._log("RESTABLECER_SISTEMA", "Estado de emergencia limpiado")
 
     def _on_volume_change(self, value: float) -> None:
         percentage = int(round(value))
@@ -199,20 +252,143 @@ class AudioColacionApp(ctk.CTk):
         self._save_basic_configuration()
 
     def _save_basic_configuration(self) -> None:
-        """Fase 1: conserva la preparación sin recuperar aún al iniciar."""
+        """Persiste el estado local de la preparación sin depender de la UI."""
         songs = [
             {
                 "number": row.number,
                 "path": str(row.path) if row.path else None,
                 "display_name": row.path.name if row.path else None,
+                "ai_enabled": False,
+                "trigger": "",
             }
             for row in self.rows
         ]
         try:
-            self.config_repository.save_manual_setup(len(self.rows), self._volume_var.get(), songs)
+            self.config_repository.save_manual_setup(len(self.rows), self._volume_var.get(), songs, self._event_name)
         except OSError:
             # El operador puede seguir trabajando aun si un medio externo se desconecta.
-            pass
+            self._log("ERROR_GUARDADO", "No se pudo guardar la configuración")
+
+    def _restore_saved_configuration(self) -> None:
+        """Reconstruye la preparación guardada y marca cada archivo que haya fallado."""
+        try:
+            saved = self.config_repository.load_manual_setup()
+        except ValueError as exc:
+            messagebox.showwarning("Configuración", str(exc))
+            self.generate_rows()
+            return
+        if not saved:
+            self.generate_rows()
+            return
+        try:
+            count = int(saved.get("song_count", 8))
+            if not self.MIN_SONGS <= count <= self.MAX_SONGS:
+                raise ValueError
+        except (TypeError, ValueError):
+            count = 8
+        self._event_name = str(saved.get("event_name") or "Colación Aula Magna")
+        try:
+            volume = max(0, min(100, int(saved.get("general_volume", 80))))
+        except (TypeError, ValueError):
+            volume = 80
+        self._count_var.set(str(count))
+        self._volume_var.set(volume)
+        self.volume_label.configure(text=f"{volume}%")
+        if self.player:
+            self.player.set_volume(volume)
+        self.generate_rows(persist=False)
+        songs_by_number = {
+            item.get("number"): item
+            for item in saved.get("songs", [])
+            if isinstance(item, dict) and isinstance(item.get("number"), int)
+        }
+        for row in self.rows:
+            saved_song = songs_by_number.get(row.number)
+            if not saved_song or not saved_song.get("path"):
+                continue
+            path = Path(str(saved_song["path"]))
+            display_name = str(saved_song.get("display_name") or path.name)
+            try:
+                row.choose_file(validate_playable_mp3(path).path)
+            except AudioValidationError as exc:
+                row.restore_invalid_file(path, display_name, "ERROR")
+        self._validate_configuration()
+        self._set_system_state(SystemState.LISTO, "CONFIGURACIÓN RECUPERADA · LISTO")
+
+    def _validate_configuration(self, show_message: bool = False) -> None:
+        """Verifica archivos disponibles y muestra una síntesis clara para el operador."""
+        verified = 0
+        errors = 0
+        for row in self.rows:
+            if not row.path:
+                continue
+            try:
+                valid_path = validate_playable_mp3(row.path).path
+                if row is not self.active_row:
+                    row.choose_file(valid_path)
+                verified += 1
+            except AudioValidationError:
+                errors += 1
+                row.restore_invalid_file(row.path, row.path.name, "ERROR")
+                self._log("ERROR_VALIDACION", f"Canción {row.number}: {row.path}")
+        summary = f"{verified} canciones verificadas · {verified} archivos disponibles · {errors} errores"
+        self._validation_summary_var.set(summary)
+        if show_message:
+            title = "Validación completada" if errors == 0 else "Validación con errores"
+            notifier = messagebox.showinfo if errors == 0 else messagebox.showwarning
+            notifier(title, summary)
+
+    def _set_play_controls_enabled(self, enabled: bool) -> None:
+        for row in self.rows:
+            row.set_play_enabled(enabled)
+
+    def _release_play_controls(self) -> None:
+        emergency_active = self.player is not None and self.player.emergency_active
+        self._set_play_controls_enabled(not emergency_active)
+
+    def _maximize_window(self) -> None:
+        try:
+            self.state("zoomed")
+            self._log("MAXIMIZAR_VENTANA", "Ventana maximizada")
+        except Exception as exc:
+            self._log("ERROR_MAXIMIZAR", str(exc))
+
+    def _toggle_fullscreen(self) -> None:
+        self._is_fullscreen = not self._is_fullscreen
+        self.attributes("-fullscreen", self._is_fullscreen)
+        self.fullscreen_button.configure(text="Salir pantalla completa" if self._is_fullscreen else "Pantalla completa")
+        self._log("PANTALLA_COMPLETA", "Activada" if self._is_fullscreen else "Desactivada")
+
+    def _exit_fullscreen(self, _event: object | None = None) -> None:
+        if not self._is_fullscreen:
+            return
+        self._is_fullscreen = False
+        self.attributes("-fullscreen", False)
+        self.fullscreen_button.configure(text="Pantalla completa")
+        self._log("PANTALLA_COMPLETA", "Desactivada con Escape")
+
+    def _toggle_always_visible(self) -> None:
+        enabled = bool(self._always_visible_var.get())
+        self.attributes("-topmost", enabled)
+        self._log("SIEMPRE_VISIBLE", "Activado" if enabled else "Desactivado")
+
+    def _on_close(self) -> None:
+        active_event = self.active_row is not None or any(row.path for row in self.rows)
+        if active_event and not messagebox.askyesno(
+            "Cerrar aplicación", "Hay un evento activo.\n¿Desea cerrar la aplicación?"
+        ):
+            return
+        if self.player:
+            self.player.stop()
+        self._log("CIERRE_APLICACION", "Cierre confirmado por el operador")
+        self.destroy()
+
+    def _log(self, action: str, detail: str = "") -> None:
+        try:
+            self.log_service.record(action, detail)
+        except OSError:
+            # El log no puede bloquear los controles operativos en una ceremonia.
+            return
 
     def _set_system_state(self, state: SystemState, text: str) -> None:
         colors = {

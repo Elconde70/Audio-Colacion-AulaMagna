@@ -1,6 +1,6 @@
 # Audio Colación — Aula Magna UTN Haedo
 
-Reproductor manual local para ceremonias de colación. Esta primera versión cubre exclusivamente las fases 0 y 1: selección de MP3, filas dinámicas, reproducción única, controles de detención, emergencia y volumen general.
+Reproductor manual local para ceremonias de colación. La versión actual cubre las fases 0 a 3: selección y validación de MP3, recuperación de la preparación, reproducción única, controles de detención, emergencia y seguridad operativa.
 
 ## Requisitos
 
@@ -25,7 +25,9 @@ python app.py
 4. **Detener todo** corta la reproducción sin bloquear el sistema.
 5. **Emergencia** corta el audio y bloquea nuevos Play hasta pulsar **Restablecer sistema**.
 
-La selección se guarda automáticamente en `config/app_config.json`. La recuperación y validación de esa configuración al reiniciar corresponden a la Fase 2 y todavía no se activan.
+La selección se guarda automáticamente en `config/app_config.json`. Al abrir la aplicación se recuperan las filas y el volumen; cada MP3 se vuelve a validar por existencia, carga y duración. Los archivos inválidos quedan marcados como `ERROR`, sin impedir que el resto del sistema opere.
+
+Las acciones operativas se registran en `logs/actividad.log`. El botón Play tiene un bloqueo global de un segundo para prevenir dobles pulsaciones; `Esc` sale de pantalla completa sin cerrar la aplicación.
 
 ## Estructura
 

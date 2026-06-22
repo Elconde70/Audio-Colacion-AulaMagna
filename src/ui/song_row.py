@@ -23,6 +23,7 @@ class SongRow(ctk.CTkFrame):
         super().__init__(master, fg_color=theme.SURFACE, border_width=1, border_color=theme.BORDER, corner_radius=10)
         self.number = number
         self.path: Path | None = None
+        self.valid_audio = False
         self.state = SongState.SIN_ARCHIVO
         self._on_choose = on_choose
         self._on_play = on_play
@@ -51,9 +52,18 @@ class SongRow(ctk.CTkFrame):
 
     def choose_file(self, path: Path) -> None:
         self.path = path
+        self.valid_audio = True
         self._name_var.set(path.name)
         self.set_state(SongState.PREPARADA)
         self.play_button.configure(state="normal")
+
+    def restore_invalid_file(self, path: Path, display_name: str | None, reason: str) -> None:
+        """Conserva la referencia para informar el problema al operador sin permitir Play."""
+        self.path = path
+        self.valid_audio = False
+        self._name_var.set(display_name or path.name)
+        self.set_state(SongState.ERROR, reason)
+        self.play_button.configure(state="disabled")
 
     def set_state(self, state: SongState, detail: str | None = None) -> None:
         self.state = state
@@ -70,4 +80,4 @@ class SongRow(ctk.CTkFrame):
         self.configure(fg_color=row_color, border_color=theme.VERDE if state is SongState.REPRODUCIENDO else theme.BORDER)
 
     def set_play_enabled(self, enabled: bool) -> None:
-        self.play_button.configure(state="normal" if enabled and self.path else "disabled")
+        self.play_button.configure(state="normal" if enabled and self.path and self.valid_audio else "disabled")

@@ -18,3 +18,14 @@ class ConfigRepositoryTests(unittest.TestCase):
             self.assertEqual(80, saved["general_volume"])
             self.assertEqual("C:/audio/himno.mp3", saved["songs"][0]["path"])
             self.assertFalse(config_path.with_suffix(".tmp").exists())
+
+    def test_loads_previously_saved_setup(self) -> None:
+        with TemporaryDirectory() as directory:
+            config_path = Path(directory) / "app_config.json"
+            repository = ConfigRepository(config_path)
+            repository.save_manual_setup(2, 65, [], event_name="Colación 2026")
+
+            loaded = repository.load_manual_setup()
+            self.assertIsNotNone(loaded)
+            self.assertEqual("Colación 2026", loaded["event_name"])
+            self.assertEqual(2, loaded["song_count"])
