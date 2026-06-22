@@ -24,6 +24,7 @@ class ConfigRepository:
         ai_mode: str = "manual",
         sequential_enabled: bool = False,
         sequential_states: dict[str, str] | None = None,
+        selected_microphone: str | None = None,
     ) -> None:
         payload = {
             "version": 3,
@@ -34,6 +35,7 @@ class ConfigRepository:
             "ai_mode": ai_mode,
             "sequential_enabled": sequential_enabled,
             "sequential_states": sequential_states or {},
+            "selected_microphone": selected_microphone or "",
             "songs": songs,
         }
         if event_directory:

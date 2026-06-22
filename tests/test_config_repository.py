@@ -47,3 +47,11 @@ class ConfigRepositoryTests(unittest.TestCase):
             saved = repository.load_manual_setup()
             self.assertTrue(saved["ai_enabled"])
             self.assertEqual("supervisado", saved["ai_mode"])
+
+    def test_saves_selected_microphone(self) -> None:
+        with TemporaryDirectory() as directory:
+            config_path = Path(directory) / "app_config.json"
+            repository = ConfigRepository(config_path)
+            repository.save_manual_setup(1, 80, [], selected_microphone="Jabra Speak 510 · 44100 Hz")
+
+            self.assertEqual("Jabra Speak 510 · 44100 Hz", repository.load_manual_setup()["selected_microphone"])

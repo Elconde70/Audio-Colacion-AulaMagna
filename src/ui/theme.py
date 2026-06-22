@@ -1,5 +1,6 @@
 """Adaptación de la paleta oficial UTN Haedo para CustomTkinter."""
 
+import sys
 from pathlib import Path
 
 from utn_haedo_app_theme.theme.utn_haedo import UTN_HAEDO_THEME
@@ -33,7 +34,17 @@ VIOLETA_SOFT = "#F6E5F7"
 MUTED = "#526A73"
 DISABLED = "#E7EEF1"
 
-ROOT_DIR = Path(__file__).resolve().parents[2]
-LOGO_PATH = ROOT_DIR / "utn_haedo_app_theme" / "static" / "img" / "logo-utn-haedo.webp"
+def _resource_root() -> Path:
+    """Ruta de recursos de desarrollo o de PyInstaller onedir."""
+    if getattr(sys, "frozen", False):
+        return Path(getattr(sys, "_MEIPASS", Path(sys.executable).resolve().parent))
+    return Path(__file__).resolve().parents[2]
+
+
+RESOURCE_ROOT = _resource_root()
+# En onedir se escribe junto al ejecutable; los recursos permanecen en _internal.
+DATA_ROOT = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else RESOURCE_ROOT
+LOGO_PATH = RESOURCE_ROOT / "utn_haedo_app_theme" / "static" / "img" / "logo-utn-haedo.webp"
+MODEL_ROOT = RESOURCE_ROOT / "models"
 
 FONT = "Segoe UI"

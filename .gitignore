@@ -6,3 +6,6 @@ config/app_config.json
 audio/eventos/*
 !audio/eventos/.gitkeep
 models/vosk-es/
+build/
+dist/
+*.spec

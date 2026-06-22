@@ -38,9 +38,9 @@ class AudioColacionApp(ctk.CTk):
         self.minsize(980, 620)
         self.configure(fg_color=theme.BACKGROUND)
         self.player: AudioPlayer | None = None
-        self.config_repository = ConfigRepository(theme.ROOT_DIR / "config" / "app_config.json")
-        self.log_service = LogService(theme.ROOT_DIR / "logs" / "actividad.log")
-        self.event_manager = EventManager(theme.ROOT_DIR / "audio" / "eventos")
+        self.config_repository = ConfigRepository(theme.DATA_ROOT / "config" / "app_config.json")
+        self.log_service = LogService(theme.DATA_ROOT / "logs" / "actividad.log")
+        self.event_manager = EventManager(theme.DATA_ROOT / "audio" / "eventos")
         self.event_folder: EventFolder | None = None
         self.event_config_repository: ConfigRepository | None = None
         self.event_log_service: LogService | None = None
@@ -58,6 +58,7 @@ class AudioColacionApp(ctk.CTk):
         self._ai_listening = False
         self._speech_listener: VoskListener | None = None
         self._input_devices: dict[str, AudioInputDevice] = {}
+        self._saved_microphone_label = ""
         self._system_status_var = ctk.StringVar(value="LISTO PARA OPERAR")
         self._validation_summary_var = ctk.StringVar(value="Sin configuración cargada")
         self._event_status_var = ctk.StringVar(value="Evento local: todavía no se copiaron canciones")
@@ -219,7 +220,8 @@ class AudioColacionApp(ctk.CTk):
         self.microphone_menu = ctk.CTkOptionMenu(microphone_bar, variable=self._microphone_var,
                                                  values=["No se detectaron micrófonos"], width=290,
                                                  fg_color=theme.SURFACE, button_color=theme.AZUL,
-                                                 button_hover_color=theme.AZUL_HOVER, text_color=theme.AZUL)
+                                                 button_hover_color=theme.AZUL_HOVER, text_color=theme.AZUL,
+                                                 command=self._on_microphone_selected)
         self.microphone_menu.pack(side="left", padx=6, pady=6)
         ctk.CTkButton(microphone_bar, text="Recargar", width=82, fg_color=theme.SURFACE,
                       hover_color=theme.CELESTE, text_color=theme.AZUL,
@@ -356,6 +358,10 @@ class AudioColacionApp(ctk.CTk):
         self._log(action, detail)
 
     def emergency(self) -> None:
+        self._stop_listening()
+        self._ai_enabled = False
+        self._ai_listening = False
+        self._refresh_ai_visuals()
         self._clear_pending_trigger("cancelado por emergencia")
         if self.player:
             self.player.emergency_stop()
@@ -408,6 +414,7 @@ class AudioColacionApp(ctk.CTk):
                 str(self.event_folder.root) if self.event_folder else None,
                 self._ai_enabled, self._ai_mode,
                 self.sequential_controller.enabled, self.sequential_controller.export_states(),
+                self._saved_microphone_label,
             )
             if self.event_folder and self.event_config_repository:
                 self.event_config_repository.save_manual_setup(
@@ -415,6 +422,7 @@ class AudioColacionApp(ctk.CTk):
                     ai_enabled=self._ai_enabled, ai_mode=self._ai_mode,
                     sequential_enabled=self.sequential_controller.enabled,
                     sequential_states=self.sequential_controller.export_states(),
+                    selected_microphone=self._saved_microphone_label,
                 )
         except OSError:
             # El operador puede seguir trabajando aun si un medio externo se desconecta.
@@ -439,6 +447,7 @@ class AudioColacionApp(ctk.CTk):
             count = 8
         self._event_name = str(saved.get("event_name") or "Colación Aula Magna")
         self._set_ai_settings_from_configuration(saved)
+        self._saved_microphone_label = str(saved.get("selected_microphone") or "")
         saved_event_directory = saved.get("event_directory")
         if isinstance(saved_event_directory, str) and Path(saved_event_directory).is_dir():
             try:
@@ -530,7 +539,7 @@ class AudioColacionApp(ctk.CTk):
     def _open_event_configuration(self) -> None:
         selected = filedialog.askopenfilename(
             title="Abrir configuración portable del evento",
-            initialdir=theme.ROOT_DIR / "audio" / "eventos",
+            initialdir=theme.DATA_ROOT / "audio" / "eventos",
             filetypes=[("Configuración de evento", "configuracion.json"), ("Archivos JSON", "*.json")],
         )
         if not selected:
@@ -557,6 +566,7 @@ class AudioColacionApp(ctk.CTk):
             raise ValueError("La cantidad de canciones del evento es inválida.")
         self._event_name = str(saved.get("event_name") or "Colación Aula Magna")
         self._set_ai_settings_from_configuration(saved)
+        self._saved_microphone_label = str(saved.get("selected_microphone") or "")
         self._count_var.set(str(count))
         try:
             volume = max(0, min(100, int(saved.get("general_volume", 80))))
@@ -747,9 +757,18 @@ class AudioColacionApp(ctk.CTk):
         if not labels:
             labels = ["No se detectaron micrófonos"]
         self.microphone_menu.configure(values=labels)
-        self._microphone_var.set(labels[0])
+        selected_label = self._saved_microphone_label if self._saved_microphone_label in self._input_devices else labels[0]
+        self._microphone_var.set(selected_label)
+        self._saved_microphone_label = selected_label if selected_label in self._input_devices else ""
         self._speech_status_var.set(f"{len(self._input_devices)} micrófono(s) disponible(s)")
         self._log("MICROFONOS_ACTUALIZADOS", self._speech_status_var.get())
+
+    def _on_microphone_selected(self, selected_label: str) -> None:
+        if selected_label not in self._input_devices:
+            return
+        self._saved_microphone_label = selected_label
+        self._save_basic_configuration()
+        self._log("MICROFONO_SELECCIONADO", selected_label)
 
     def _start_listening(self) -> None:
         if not self._ai_enabled:
@@ -759,7 +778,7 @@ class AudioColacionApp(ctk.CTk):
         if not selected_device:
             messagebox.showwarning("Micrófono", "Seleccione un micrófono de entrada válido.")
             return
-        model_path = theme.ROOT_DIR / "models" / "vosk-es"
+        model_path = theme.MODEL_ROOT / "vosk-es"
         try:
             listener = VoskListener(model_path, selected_device.index, selected_device.sample_rate)
             listener.start()

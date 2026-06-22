@@ -74,3 +74,13 @@ Al activarlo, solo la primera canción queda `ARMADA`; las futuras se muestran c
 ```
 
 Antes de una ceremonia, completar [CHECKLIST_OPERATIVA_EVENTO.md](CHECKLIST_OPERATIVA_EVENTO.md). La verificación automática comprueba dependencias, modelo y micrófonos sin captar audio; las pruebas presenciales de cada MP3, salida de sonido, Vosk y Stream Deck siguen siendo obligatorias.
+
+## Empaquetado Windows
+
+Con el entorno virtual instalado, ejecute:
+
+```powershell
+.\build_windows_onedir.ps1
+```
+
+La candidata queda en `dist\AudioColacionAulaMagna\AudioColacionAulaMagna.exe`. Distribuya la carpeta completa: contiene el tema institucional, logo, modelo Vosk y dependencias de audio. Consulte [MANUAL_OPERADOR.md](MANUAL_OPERADOR.md) y [CHECKLIST_EVENTO.md](CHECKLIST_EVENTO.md) antes del evento.
