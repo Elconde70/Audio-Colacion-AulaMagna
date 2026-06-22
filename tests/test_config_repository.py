@@ -1,0 +1,20 @@
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+
+from src.storage.config_repository import ConfigRepository
+
+
+class ConfigRepositoryTests(unittest.TestCase):
+    def test_saves_manual_setup_atomically_as_json(self) -> None:
+        with TemporaryDirectory() as directory:
+            config_path = Path(directory) / "config" / "app_config.json"
+            repository = ConfigRepository(config_path)
+            repository.save_manual_setup(1, 80, [{"number": 1, "path": "C:/audio/himno.mp3"}])
+
+            saved = json.loads(config_path.read_text(encoding="utf-8"))
+            self.assertEqual(1, saved["song_count"])
+            self.assertEqual(80, saved["general_volume"])
+            self.assertEqual("C:/audio/himno.mp3", saved["songs"][0]["path"])
+            self.assertFalse(config_path.with_suffix(".tmp").exists())

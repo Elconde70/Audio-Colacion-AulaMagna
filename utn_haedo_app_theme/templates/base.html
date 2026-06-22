@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{% block title %}App UTN Haedo{% endblock %}</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/utn_haedo_theme.css') }}">
+    {% block head_extra %}{% endblock %}
+  </head>
+  <body>
+    <div class="utn-shell">
+      <header class="header-utn">
+        <div class="header-utn-inner">
+          <a class="utn-brand" href="{{ url_for('index') if 'index' in current_app.view_functions else '#' }}">
+            <img
+              class="utn-brand-logo"
+              src="{{ url_for('static', filename='img/logo-utn-haedo.webp') }}"
+              alt="UTN Facultad Regional Haedo"
+            >
+            <span class="utn-brand-text">
+              <strong>{% block app_name %}Sistema institucional{% endblock %}</strong>
+              <span>Universidad Tecnologica Nacional / Facultad Regional Haedo</span>
+            </span>
+          </a>
+
+          <nav class="utn-nav" aria-label="Navegacion principal">
+            {% block nav %}
+              <a class="active" href="#">Inicio</a>
+            {% endblock %}
+          </nav>
+        </div>
+      </header>
+
+      <main class="utn-main">
+        {% with messages = get_flashed_messages(with_categories=true) %}
+          {% if messages %}
+            {% for category, message in messages %}
+              <div class="alert-utn {{ category }}">{{ message }}</div>
+            {% endfor %}
+          {% endif %}
+        {% endwith %}
+
+        {% block content %}{% endblock %}
+      </main>
+
+      <footer class="utn-footer">
+        UTN Facultad Regional Haedo · <span data-current-year></span>
+      </footer>
+    </div>
+
+    <script src="{{ url_for('static', filename='js/theme.js') }}" defer></script>
+    {% block scripts %}{% endblock %}
+  </body>
+</html>

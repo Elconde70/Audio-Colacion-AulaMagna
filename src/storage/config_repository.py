@@ -1,0 +1,26 @@
+"""Guardado básico y atómico de la configuración manual actual."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+
+class ConfigRepository:
+    """Escribe el estado de preparación sin acoplarlo a la interfaz."""
+
+    def __init__(self, config_path: Path) -> None:
+        self._config_path = config_path
+
+    def save_manual_setup(self, song_count: int, volume: int, songs: list[dict[str, Any]]) -> None:
+        payload = {
+            "version": 1,
+            "song_count": song_count,
+            "general_volume": volume,
+            "songs": songs,
+        }
+        self._config_path.parent.mkdir(parents=True, exist_ok=True)
+        temporary_path = self._config_path.with_suffix(".tmp")
+        temporary_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        temporary_path.replace(self._config_path)
