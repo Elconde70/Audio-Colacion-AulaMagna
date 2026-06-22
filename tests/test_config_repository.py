@@ -37,3 +37,13 @@ class ConfigRepositoryTests(unittest.TestCase):
             repository.save_manual_setup(1, 80, [], event_directory="D:/evento")
 
             self.assertEqual("D:/evento", repository.load_manual_setup()["event_directory"])
+
+    def test_saves_ai_configuration(self) -> None:
+        with TemporaryDirectory() as directory:
+            config_path = Path(directory) / "app_config.json"
+            repository = ConfigRepository(config_path)
+            repository.save_manual_setup(1, 80, [], ai_enabled=True, ai_mode="supervisado")
+
+            saved = repository.load_manual_setup()
+            self.assertTrue(saved["ai_enabled"])
+            self.assertEqual("supervisado", saved["ai_mode"])

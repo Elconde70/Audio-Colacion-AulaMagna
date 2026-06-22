@@ -20,13 +20,16 @@ class ConfigRepository:
         songs: list[dict[str, Any]],
         event_name: str = "Colación Aula Magna",
         event_directory: str | None = None,
+        ai_enabled: bool = False,
+        ai_mode: str = "manual",
     ) -> None:
         payload = {
-            "version": 2,
+            "version": 3,
             "event_name": event_name.strip() or "Colación Aula Magna",
             "song_count": song_count,
             "general_volume": volume,
-            "ai_enabled": False,
+            "ai_enabled": ai_enabled,
+            "ai_mode": ai_mode,
             "songs": songs,
         }
         if event_directory:

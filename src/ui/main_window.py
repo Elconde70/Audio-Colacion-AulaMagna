@@ -45,10 +45,15 @@ class AudioColacionApp(ctk.CTk):
         self._volume_var = ctk.IntVar(value=80)
         self._count_var = ctk.StringVar(value="8")
         self._event_name = "Colación Aula Magna"
+        self._ai_enabled = False
+        self._ai_mode = "manual"
+        self._ai_listening = False
         self._system_status_var = ctk.StringVar(value="LISTO PARA OPERAR")
         self._validation_summary_var = ctk.StringVar(value="Sin configuración cargada")
         self._event_status_var = ctk.StringVar(value="Evento local: todavía no se copiaron canciones")
         self._hotkey_status_var = ctk.StringVar(value="Atajos Stream Deck: preparando respaldo")
+        self._ai_system_status_var = ctk.StringVar(value="IA DESHABILITADA · modo manual")
+        self._last_phrase_var = ctk.StringVar(value="Sin reconocimiento de voz (Fase 7)")
         self._always_visible_var = ctk.BooleanVar(value=False)
         self._is_fullscreen = False
         self._logo_image: ctk.CTkImage | None = None
@@ -145,6 +150,33 @@ class AudioColacionApp(ctk.CTk):
         ctk.CTkLabel(hotkey_bar, textvariable=self._hotkey_status_var, text_color=theme.AZUL,
                      font=(theme.FONT, 13, "bold")).pack(side="left", padx=16, pady=8)
 
+        ai_bar = ctk.CTkFrame(self, fg_color=theme.SURFACE, corner_radius=10, border_width=1, border_color=theme.BORDER)
+        ai_bar.pack(fill="x", padx=24, pady=(0, 12))
+        ctk.CTkLabel(ai_bar, textvariable=self._ai_system_status_var, text_color=theme.AZUL,
+                     font=(theme.FONT, 13, "bold")).pack(side="left", padx=16, pady=8)
+        ctk.CTkButton(ai_bar, text="Desactivar IA", width=116, fg_color=theme.AMARILLO_SOFT,
+                      hover_color=theme.AMARILLO, text_color=theme.AZUL,
+                      command=self._deactivate_ai).pack(side="right", padx=(4, 10), pady=6)
+        ctk.CTkButton(ai_bar, text="Activar IA", width=100, fg_color=theme.CELESTE_SOFT,
+                      hover_color=theme.CELESTE, text_color=theme.AZUL,
+                      command=self._activate_ai).pack(side="right", padx=4, pady=6)
+
+        ai_mode_bar = ctk.CTkFrame(self, fg_color=theme.SURFACE_SOFT, corner_radius=10)
+        ai_mode_bar.pack(fill="x", padx=24, pady=(0, 12))
+        ctk.CTkLabel(ai_mode_bar, text="Modo IA", text_color=theme.AZUL,
+                     font=(theme.FONT, 13, "bold")).pack(side="left", padx=16, pady=7)
+        self.ai_mode_buttons: dict[str, ctk.CTkButton] = {}
+        for mode, label in (("manual", "Manual"), ("supervisado", "Supervisado"), ("automatico", "Automático")):
+            button = ctk.CTkButton(ai_mode_bar, text=label, width=108, fg_color=theme.CELESTE_SOFT,
+                                   hover_color=theme.CELESTE, text_color=theme.AZUL,
+                                   command=lambda selected=mode: self._set_ai_mode(selected))
+            button.pack(side="left", padx=4, pady=6)
+            self.ai_mode_buttons[mode] = button
+        ctk.CTkLabel(ai_mode_bar, text="Última frase", text_color=theme.MUTED,
+                     font=(theme.FONT, 12, "bold")).pack(side="left", padx=(24, 6), pady=7)
+        ctk.CTkEntry(ai_mode_bar, textvariable=self._last_phrase_var, state="disabled", width=310,
+                     font=(theme.FONT, 12)).pack(side="left", padx=4, pady=6)
+
         self.rows_container = ctk.CTkScrollableFrame(self, fg_color=theme.SURFACE_SOFT, corner_radius=12,
                                                       border_width=1, border_color=theme.BORDER)
         self.rows_container.pack(fill="both", expand=True, padx=24, pady=(0, 24))
@@ -184,11 +216,13 @@ class AudioColacionApp(ctk.CTk):
         self.rows.clear()
         self.active_row = None
         for number in range(1, count + 1):
-            row = SongRow(self.rows_container, number, self.choose_file, self.play_row, self.stop_row)
+            row = SongRow(self.rows_container, number, self.choose_file, self.play_row, self.stop_row,
+                          self._on_song_ai_configuration_changed)
             row.pack(fill="x", padx=12, pady=6)
             self.rows.append(row)
         if persist:
             self._save_basic_configuration()
+        self._refresh_ai_visuals()
         self._set_system_state(SystemState.LISTO, "LISTO PARA OPERAR")
 
     def choose_file(self, row: SongRow) -> None:
@@ -205,6 +239,7 @@ class AudioColacionApp(ctk.CTk):
             ):
                 selected_path = self._copy_song_to_event(selected_path, row.number)
             row.choose_file(selected_path)
+            self._refresh_ai_visuals()
             self._save_basic_configuration()
             self._validate_configuration()
             self._log("ARCHIVO_SELECCIONADO", f"Canción {row.number}: {row.path}")
@@ -294,8 +329,8 @@ class AudioColacionApp(ctk.CTk):
                 "number": row.number,
                 "path": str(row.path) if row.path else None,
                 "display_name": row.path.name if row.path else None,
-                "ai_enabled": False,
-                "trigger": "",
+                "ai_enabled": row.ai_enabled,
+                "trigger": row.trigger,
             }
             for row in self.rows
         ]
@@ -303,10 +338,12 @@ class AudioColacionApp(ctk.CTk):
             self.config_repository.save_manual_setup(
                 len(self.rows), self._volume_var.get(), songs, self._event_name,
                 str(self.event_folder.root) if self.event_folder else None,
+                self._ai_enabled, self._ai_mode,
             )
             if self.event_folder and self.event_config_repository:
                 self.event_config_repository.save_manual_setup(
-                    len(self.rows), self._volume_var.get(), self._portable_songs(), self._event_name
+                    len(self.rows), self._volume_var.get(), self._portable_songs(), self._event_name,
+                    ai_enabled=self._ai_enabled, ai_mode=self._ai_mode,
                 )
         except OSError:
             # El operador puede seguir trabajando aun si un medio externo se desconecta.
@@ -330,6 +367,7 @@ class AudioColacionApp(ctk.CTk):
         except (TypeError, ValueError):
             count = 8
         self._event_name = str(saved.get("event_name") or "Colación Aula Magna")
+        self._set_ai_settings_from_configuration(saved)
         saved_event_directory = saved.get("event_directory")
         if isinstance(saved_event_directory, str) and Path(saved_event_directory).is_dir():
             try:
@@ -361,7 +399,9 @@ class AudioColacionApp(ctk.CTk):
                 row.choose_file(validate_playable_mp3(path).path)
             except AudioValidationError as exc:
                 row.restore_invalid_file(path, display_name, "ERROR")
+            row.set_ai_configuration(bool(saved_song.get("ai_enabled", False)), str(saved_song.get("trigger") or ""))
         self._validate_configuration()
+        self._refresh_ai_visuals()
         self._set_system_state(SystemState.LISTO, "CONFIGURACIÓN RECUPERADA · LISTO")
 
     def _copy_song_to_event(self, source: Path, song_number: int) -> Path:
@@ -399,8 +439,8 @@ class AudioColacionApp(ctk.CTk):
                     "number": row.number,
                     "path": stored_path,
                     "display_name": row.path.name if row.path else None,
-                    "ai_enabled": False,
-                    "trigger": "",
+                    "ai_enabled": row.ai_enabled,
+                    "trigger": row.trigger,
                 }
             )
         return portable_songs
@@ -439,6 +479,7 @@ class AudioColacionApp(ctk.CTk):
         except (TypeError, ValueError):
             raise ValueError("La cantidad de canciones del evento es inválida.")
         self._event_name = str(saved.get("event_name") or "Colación Aula Magna")
+        self._set_ai_settings_from_configuration(saved)
         self._count_var.set(str(count))
         try:
             volume = max(0, min(100, int(saved.get("general_volume", 80))))
@@ -463,7 +504,9 @@ class AudioColacionApp(ctk.CTk):
                 row.choose_file(validate_playable_mp3(path).path)
             except AudioValidationError:
                 row.restore_invalid_file(path, display_name, "ERROR")
+            row.set_ai_configuration(bool(saved_song.get("ai_enabled", False)), str(saved_song.get("trigger") or ""))
         self._validate_configuration()
+        self._refresh_ai_visuals()
         self._save_basic_configuration()
 
     def _validate_configuration(self, show_message: bool = False) -> None:
@@ -496,6 +539,50 @@ class AudioColacionApp(ctk.CTk):
     def _release_play_controls(self) -> None:
         emergency_active = self.player is not None and self.player.emergency_active
         self._set_play_controls_enabled(not emergency_active)
+
+    def _activate_ai(self) -> None:
+        self._ai_enabled = True
+        self._ai_listening = False
+        self._refresh_ai_visuals()
+        self._save_basic_configuration()
+        self._log("IA_ACTIVADA", "Controles preparados; escucha disponible en Fase 7")
+
+    def _deactivate_ai(self) -> None:
+        self._ai_enabled = False
+        self._ai_listening = False
+        self._refresh_ai_visuals()
+        self._save_basic_configuration()
+        self._log("IA_DESACTIVADA", "Modo manual mantiene prioridad")
+
+    def _set_ai_mode(self, mode: str) -> None:
+        if mode not in {"manual", "supervisado", "automatico"}:
+            return
+        self._ai_mode = mode
+        self._refresh_ai_visuals()
+        self._save_basic_configuration()
+        self._log("MODO_IA", f"Modo seleccionado: {mode}")
+
+    def _on_song_ai_configuration_changed(self, _row: SongRow) -> None:
+        self._refresh_ai_visuals()
+        self._save_basic_configuration()
+
+    def _set_ai_settings_from_configuration(self, saved: dict[str, object]) -> None:
+        self._ai_enabled = bool(saved.get("ai_enabled", False))
+        stored_mode = str(saved.get("ai_mode") or "manual")
+        self._ai_mode = stored_mode if stored_mode in {"manual", "supervisado", "automatico"} else "manual"
+        self._ai_listening = False
+
+    def _refresh_ai_visuals(self) -> None:
+        mode_label = self._ai_mode.capitalize()
+        if self._ai_enabled:
+            self._ai_system_status_var.set(f"IA PREPARADA · modo {mode_label} · escucha disponible en Fase 7")
+        else:
+            self._ai_system_status_var.set(f"IA DESHABILITADA · modo {mode_label}")
+        for mode, button in self.ai_mode_buttons.items():
+            button.configure(fg_color=theme.AZUL if mode == self._ai_mode else theme.CELESTE_SOFT,
+                             text_color=theme.SURFACE if mode == self._ai_mode else theme.AZUL)
+        for row in self.rows:
+            row.refresh_ai_status(self._ai_enabled, self._ai_listening)
 
     def _play_from_hotkey(self, song_number: int) -> None:
         if song_number > len(self.rows):

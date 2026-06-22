@@ -1,6 +1,6 @@
 # Audio Colación — Aula Magna UTN Haedo
 
-Reproductor manual local para ceremonias de colación. La versión actual cubre las fases 0 a 5: selección y validación de MP3, recuperación de la preparación, reproducción única, seguridad operativa, carpeta portable del evento y atajos para Stream Deck.
+Reproductor manual local para ceremonias de colación. La versión actual cubre las fases 0 a 6: selección y validación de MP3, recuperación de la preparación, reproducción única, seguridad operativa, carpeta portable, atajos para Stream Deck y preparación visual de IA.
 
 ## Requisitos
 
@@ -39,6 +39,10 @@ Al seleccionar un MP3, el operador puede copiarlo a una carpeta local de evento 
 - `Ctrl+Shift+R`: restablecer.
 
 Con la dependencia opcional `keyboard` instalada, los atajos se registran globalmente; si Windows no permite el hook, funcionan con la aplicación enfocada. Se pueden asignar directamente a botones de un Stream Deck.
+
+## Preparación de IA
+
+Cada canción permite activar IA y definir una frase trigger. Los controles generales guardan el modo Manual, Supervisado o Automático, pero todavía no escuchan ni inician audio: Vosk y el micrófono se incorporan recién en la Fase 7. El reproductor manual conserva siempre el control.
 
 ## Estructura
 
