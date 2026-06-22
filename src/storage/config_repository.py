@@ -22,6 +22,8 @@ class ConfigRepository:
         event_directory: str | None = None,
         ai_enabled: bool = False,
         ai_mode: str = "manual",
+        sequential_enabled: bool = False,
+        sequential_states: dict[str, str] | None = None,
     ) -> None:
         payload = {
             "version": 3,
@@ -30,6 +32,8 @@ class ConfigRepository:
             "general_volume": volume,
             "ai_enabled": ai_enabled,
             "ai_mode": ai_mode,
+            "sequential_enabled": sequential_enabled,
+            "sequential_states": sequential_states or {},
             "songs": songs,
         }
         if event_directory:

@@ -13,6 +13,7 @@ from src.core.play_command_guard import PlayCommandGuard
 from src.core.automatic_trigger import AutomaticTriggerController
 from src.core.state_machine import SongState, SystemState
 from src.core.supervised_trigger import SupervisedTriggerController
+from src.core.sequential_mode import SequentialController
 from src.integrations.hotkeys import HotkeyService
 from src.storage.config_repository import ConfigRepository
 from src.storage.event_manager import EventFolder, EventManager
@@ -46,6 +47,7 @@ class AudioColacionApp(ctk.CTk):
         self.play_command_guard = PlayCommandGuard()
         self.automatic_trigger = AutomaticTriggerController()
         self.supervised_trigger = SupervisedTriggerController()
+        self.sequential_controller = SequentialController()
         self.rows: list[SongRow] = []
         self.active_row: SongRow | None = None
         self._volume_var = ctk.IntVar(value=80)
@@ -66,6 +68,8 @@ class AudioColacionApp(ctk.CTk):
         self._speech_status_var = ctk.StringVar(value="Micrófono detenido")
         self._supervision_status_var = ctk.StringVar(value="Supervisión IA: sin trigger pendiente")
         self._always_visible_var = ctk.BooleanVar(value=False)
+        self._sequential_enabled_var = ctk.BooleanVar(value=False)
+        self._sequential_status_var = ctk.StringVar(value="Modo secuencial desactivado")
         self._is_fullscreen = False
         self._logo_image: ctk.CTkImage | None = None
         self._build_layout()
@@ -194,6 +198,20 @@ class AudioColacionApp(ctk.CTk):
         ctk.CTkLabel(supervision_bar, textvariable=self._supervision_status_var, text_color=theme.AZUL,
                      font=(theme.FONT, 13, "bold")).pack(side="left", padx=16, pady=8)
 
+        sequence_bar = ctk.CTkFrame(self, fg_color=theme.VIOLETA_SOFT, corner_radius=10)
+        sequence_bar.pack(fill="x", padx=24, pady=(0, 12))
+        ctk.CTkCheckBox(sequence_bar, text="Modo secuencial", variable=self._sequential_enabled_var,
+                        command=self._toggle_sequential_mode, fg_color=theme.AZUL, hover_color=theme.AZUL_HOVER,
+                        text_color=theme.AZUL, font=(theme.FONT, 13, "bold")).pack(side="left", padx=16, pady=8)
+        ctk.CTkLabel(sequence_bar, textvariable=self._sequential_status_var, text_color=theme.AZUL,
+                     font=(theme.FONT, 12, "bold")).pack(side="left", padx=10, pady=8)
+        ctk.CTkButton(sequence_bar, text="Volver", width=78, fg_color=theme.SURFACE,
+                      hover_color=theme.VIOLETA, text_color=theme.AZUL,
+                      command=self._arm_previous_sequence).pack(side="right", padx=(4, 10), pady=6)
+        ctk.CTkButton(sequence_bar, text="Armar siguiente", width=120, fg_color=theme.SURFACE,
+                      hover_color=theme.VIOLETA, text_color=theme.AZUL,
+                      command=self._arm_next_sequence).pack(side="right", padx=4, pady=6)
+
         microphone_bar = ctk.CTkFrame(self, fg_color=theme.CELESTE_SOFT, corner_radius=10)
         microphone_bar.pack(fill="x", padx=24, pady=(0, 12))
         ctk.CTkLabel(microphone_bar, text="Micrófono Vosk", text_color=theme.AZUL,
@@ -255,6 +273,7 @@ class AudioColacionApp(ctk.CTk):
             row.destroy()
         self.rows.clear()
         self.automatic_trigger = AutomaticTriggerController()
+        self.sequential_controller.disable()
         self.active_row = None
         for number in range(1, count + 1):
             row = SongRow(self.rows_container, number, self.choose_file, self.play_row, self.stop_row,
@@ -388,11 +407,14 @@ class AudioColacionApp(ctk.CTk):
                 len(self.rows), self._volume_var.get(), songs, self._event_name,
                 str(self.event_folder.root) if self.event_folder else None,
                 self._ai_enabled, self._ai_mode,
+                self.sequential_controller.enabled, self.sequential_controller.export_states(),
             )
             if self.event_folder and self.event_config_repository:
                 self.event_config_repository.save_manual_setup(
                     len(self.rows), self._volume_var.get(), self._portable_songs(), self._event_name,
                     ai_enabled=self._ai_enabled, ai_mode=self._ai_mode,
+                    sequential_enabled=self.sequential_controller.enabled,
+                    sequential_states=self.sequential_controller.export_states(),
                 )
         except OSError:
             # El operador puede seguir trabajando aun si un medio externo se desconecta.
@@ -454,6 +476,7 @@ class AudioColacionApp(ctk.CTk):
                 bool(saved_song.get("ai_executed", False)),
             )
         self._validate_configuration()
+        self._restore_sequential_settings(saved)
         self._refresh_ai_visuals()
         self._set_system_state(SystemState.LISTO, "CONFIGURACIÓN RECUPERADA · LISTO")
 
@@ -564,6 +587,7 @@ class AudioColacionApp(ctk.CTk):
                 bool(saved_song.get("ai_executed", False)),
             )
         self._validate_configuration()
+        self._restore_sequential_settings(saved)
         self._refresh_ai_visuals()
         self._save_basic_configuration()
 
@@ -631,6 +655,8 @@ class AudioColacionApp(ctk.CTk):
     def _on_song_ai_rearm(self, row: SongRow) -> None:
         row.rearm_ai()
         self.automatic_trigger.rearm(row.number)
+        self.sequential_controller.mark_rearmed(row.number)
+        self._apply_sequential_states()
         self._refresh_ai_visuals()
         self._save_basic_configuration()
         self._log("IA_REARMADA", f"Canción {row.number} habilitada nuevamente para IA")
@@ -640,6 +666,14 @@ class AudioColacionApp(ctk.CTk):
         stored_mode = str(saved.get("ai_mode") or "manual")
         self._ai_mode = stored_mode if stored_mode in {"manual", "supervisado", "automatico"} else "manual"
         self._ai_listening = False
+
+    def _restore_sequential_settings(self, saved: dict[str, object]) -> None:
+        enabled = bool(saved.get("sequential_enabled", False))
+        raw_states = saved.get("sequential_states", {})
+        states = raw_states if isinstance(raw_states, dict) else {}
+        self.sequential_controller.restore(enabled, states, [row.number for row in self.rows])
+        self._sequential_enabled_var.set(enabled)
+        self._apply_sequential_states()
 
     def _refresh_ai_visuals(self) -> None:
         mode_label = self._ai_mode.capitalize()
@@ -652,6 +686,51 @@ class AudioColacionApp(ctk.CTk):
                              text_color=theme.SURFACE if mode == self._ai_mode else theme.AZUL)
         for row in self.rows:
             row.refresh_ai_status(self._ai_enabled, self._ai_listening)
+        self._apply_sequential_states()
+
+    def _toggle_sequential_mode(self) -> None:
+        if self._sequential_enabled_var.get():
+            self.sequential_controller.enable([row.number for row in self.rows])
+            self._sequential_status_var.set("Secuencia activa · canción 1 armada")
+            self._log("SECUENCIA_ACTIVADA", "Solo una canción responde a triggers")
+        else:
+            self.sequential_controller.disable()
+            self._sequential_status_var.set("Modo secuencial desactivado")
+            self._log("SECUENCIA_DESACTIVADA", "Todas las canciones configuradas vuelven a estar disponibles")
+        self._apply_sequential_states()
+        self._save_basic_configuration()
+
+    def _arm_next_sequence(self) -> None:
+        song_number = self.sequential_controller.arm_next()
+        if song_number is None:
+            self._sequential_status_var.set("No hay una canción siguiente para armar")
+            return
+        self._sequential_status_var.set(f"Secuencia · canción {song_number} ARMADA")
+        self._apply_sequential_states()
+        self._save_basic_configuration()
+        self._log("SECUENCIA_SIGUIENTE", f"Canción {song_number} armada")
+
+    def _arm_previous_sequence(self) -> None:
+        song_number = self.sequential_controller.arm_previous()
+        if song_number is None:
+            self._sequential_status_var.set("No hay una canción anterior para rearmar")
+            return
+        row = self.rows[song_number - 1]
+        row.rearm_ai()
+        self.automatic_trigger.rearm(song_number)
+        self._sequential_status_var.set(f"Secuencia · canción {song_number} REARMADA")
+        self._apply_sequential_states()
+        self._save_basic_configuration()
+        self._log("SECUENCIA_ANTERIOR", f"Canción {song_number} rearmada")
+
+    def _apply_sequential_states(self) -> None:
+        if not self.sequential_controller.enabled:
+            for row in self.rows:
+                row.set_sequential_state(None)
+            return
+        for row in self.rows:
+            state = self.sequential_controller.state_for(row.number)
+            row.set_sequential_state(state.value if state else None)
 
     def _refresh_input_devices(self) -> None:
         try:
@@ -749,6 +828,7 @@ class AudioColacionApp(ctk.CTk):
             for row in self.rows
             if row.ai_enabled and row.valid_audio and row.trigger
             and (self._ai_mode != "automatico" or self.automatic_trigger.can_execute(row.number))
+            and (not self.sequential_controller.enabled or self.sequential_controller.can_respond(row.number))
         ]
         matches = find_trigger_matches(recognized_text, candidates)
         if not matches:
@@ -796,9 +876,12 @@ class AudioColacionApp(ctk.CTk):
             row.set_state(SongState.REPRODUCIENDO)
             row.mark_ai_executed()
             self.automatic_trigger.mark_executed(row.number)
+            self.sequential_controller.mark_executed(row.number)
             self._ai_enabled = False
             self._ai_listening = False
             self._refresh_ai_visuals()
+            if self.sequential_controller.enabled:
+                self._sequential_status_var.set("Secuencia · el operador debe armar la próxima canción")
             self._set_system_state(SystemState.REPRODUCIENDO, f"AUTOMÁTICO · CANCIÓN {row.number}")
             self._speech_status_var.set("IA desactivada · reactivación manual requerida")
             self._save_basic_configuration()

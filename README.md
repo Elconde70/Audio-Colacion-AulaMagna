@@ -1,6 +1,6 @@
 # Audio Colación — Aula Magna UTN Haedo
 
-Reproductor manual local para ceremonias de colación. La versión actual cubre las fases 0 a 10: selección y validación de MP3, recuperación, reproducción única, seguridad operativa, carpeta portable, atajos, IA visual, Vosk, triggers, modo supervisado y automático protegido.
+Reproductor manual local para ceremonias de colación. La versión actual cubre las fases 0 a 12: selección y validación de MP3, recuperación, reproducción única, seguridad operativa, carpeta portable, atajos, IA, Vosk, triggers, automatización protegida, secuencia y preparación de evento.
 
 ## Requisitos
 
@@ -54,6 +54,10 @@ En **Modo Supervisado**, solo una canción queda pendiente: su botón Play parpa
 
 En **Modo Automático**, un trigger válido detiene Vosk, vacía su búfer, detiene el audio previo y ejecuta una única canción. La fila queda como `EJECUTADA`, IA se desactiva y la canción no puede repetirse hasta pulsar **Rearmar**. El modo manual continúa disponible en todo momento.
 
+## Modo secuencial
+
+Al activarlo, solo la primera canción queda `ARMADA`; las futuras se muestran como `BLOQUEADA`. Después de ejecutar una canción, la siguiente queda preparada pero no responde hasta que el operador pulse **Armar siguiente** y reactive IA. **Volver** rearma la canción anterior para repetirla si fuera necesario.
+
 ## Estructura
 
 - `src/ui/`: ventana, filas y adaptación del tema institucional.
@@ -65,5 +69,8 @@ En **Modo Automático**, un trigger válido detiene Vosk, vacía su búfer, deti
 ## Verificación
 
 ```powershell
-python -m unittest discover -s tests -v
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+.\.venv\Scripts\python.exe -m src.core.preflight
 ```
+
+Antes de una ceremonia, completar [CHECKLIST_OPERATIVA_EVENTO.md](CHECKLIST_OPERATIVA_EVENTO.md). La verificación automática comprueba dependencias, modelo y micrófonos sin captar audio; las pruebas presenciales de cada MP3, salida de sonido, Vosk y Stream Deck siguen siendo obligatorias.

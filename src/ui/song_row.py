@@ -38,6 +38,7 @@ class SongRow(ctk.CTkFrame):
         self._ai_enabled_var = ctk.BooleanVar(value=False)
         self._trigger_var = ctk.StringVar(value="")
         self._ai_status_var = ctk.StringVar(value=AIStatus.DESHABILITADA.value)
+        self._sequential_state_var = ctk.StringVar(value="")
         self._suspend_ai_change = False
         self._blink_job: str | None = None
         self._blink_on = False
@@ -80,6 +81,8 @@ class SongRow(ctk.CTkFrame):
         ctk.CTkButton(ai_frame, text="Rearmar", width=72, height=30, fg_color=theme.VIOLETA_SOFT,
                       hover_color=theme.VIOLETA, text_color=theme.AZUL,
                       command=lambda: self._on_ai_rearm(self)).grid(row=0, column=4, padx=(0, 10), pady=6)
+        ctk.CTkLabel(ai_frame, textvariable=self._sequential_state_var, width=112, text_color=theme.VIOLETA,
+                     font=(theme.FONT, 10, "bold")).grid(row=0, column=5, padx=(0, 10), pady=6)
         self._ai_enabled_var.trace_add("write", self._notify_ai_change)
         self._trigger_var.trace_add("write", self._notify_ai_change)
 
@@ -148,6 +151,9 @@ class SongRow(ctk.CTkFrame):
     def rearm_ai(self) -> None:
         self._auto_executed = False
         self._stop_play_flash()
+
+    def set_sequential_state(self, state: str | None) -> None:
+        self._sequential_state_var.set(f"SECUENCIA: {state}" if state else "")
 
     def refresh_ai_status(self, system_enabled: bool, listening: bool) -> None:
         if self._auto_executed:
