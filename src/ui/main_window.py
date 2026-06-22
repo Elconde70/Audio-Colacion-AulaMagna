@@ -15,6 +15,7 @@ from src.integrations.hotkeys import HotkeyService
 from src.storage.config_repository import ConfigRepository
 from src.storage.event_manager import EventFolder, EventManager
 from src.storage.log_service import LogService
+from src.speech.vosk_listener import AudioInputDevice, VoskListener, list_input_devices
 from src.ui import theme
 from src.ui.song_row import SongRow
 
@@ -48,18 +49,23 @@ class AudioColacionApp(ctk.CTk):
         self._ai_enabled = False
         self._ai_mode = "manual"
         self._ai_listening = False
+        self._speech_listener: VoskListener | None = None
+        self._input_devices: dict[str, AudioInputDevice] = {}
         self._system_status_var = ctk.StringVar(value="LISTO PARA OPERAR")
         self._validation_summary_var = ctk.StringVar(value="Sin configuración cargada")
         self._event_status_var = ctk.StringVar(value="Evento local: todavía no se copiaron canciones")
         self._hotkey_status_var = ctk.StringVar(value="Atajos Stream Deck: preparando respaldo")
         self._ai_system_status_var = ctk.StringVar(value="IA DESHABILITADA · modo manual")
         self._last_phrase_var = ctk.StringVar(value="Sin reconocimiento de voz (Fase 7)")
+        self._microphone_var = ctk.StringVar(value="No se detectaron micrófonos")
+        self._speech_status_var = ctk.StringVar(value="Micrófono detenido")
         self._always_visible_var = ctk.BooleanVar(value=False)
         self._is_fullscreen = False
         self._logo_image: ctk.CTkImage | None = None
         self._build_layout()
         self._initialize_player()
         self._restore_saved_configuration()
+        self._refresh_input_devices()
         self.hotkey_service = HotkeyService(
             self, self._play_from_hotkey, self._stop_from_hotkey,
             self._emergency_from_hotkey, self._reset_from_hotkey,
@@ -176,6 +182,29 @@ class AudioColacionApp(ctk.CTk):
                      font=(theme.FONT, 12, "bold")).pack(side="left", padx=(24, 6), pady=7)
         ctk.CTkEntry(ai_mode_bar, textvariable=self._last_phrase_var, state="disabled", width=310,
                      font=(theme.FONT, 12)).pack(side="left", padx=4, pady=6)
+
+        microphone_bar = ctk.CTkFrame(self, fg_color=theme.CELESTE_SOFT, corner_radius=10)
+        microphone_bar.pack(fill="x", padx=24, pady=(0, 12))
+        ctk.CTkLabel(microphone_bar, text="Micrófono Vosk", text_color=theme.AZUL,
+                     font=(theme.FONT, 13, "bold")).pack(side="left", padx=16, pady=8)
+        self.microphone_menu = ctk.CTkOptionMenu(microphone_bar, variable=self._microphone_var,
+                                                 values=["No se detectaron micrófonos"], width=290,
+                                                 fg_color=theme.SURFACE, button_color=theme.AZUL,
+                                                 button_hover_color=theme.AZUL_HOVER, text_color=theme.AZUL)
+        self.microphone_menu.pack(side="left", padx=6, pady=6)
+        ctk.CTkButton(microphone_bar, text="Recargar", width=82, fg_color=theme.SURFACE,
+                      hover_color=theme.CELESTE, text_color=theme.AZUL,
+                      command=self._refresh_input_devices).pack(side="left", padx=4, pady=6)
+        self.start_listening_button = ctk.CTkButton(microphone_bar, text="Iniciar escucha", width=128,
+                                                     fg_color=theme.AZUL, hover_color=theme.AZUL_HOVER,
+                                                     command=self._start_listening)
+        self.start_listening_button.pack(side="right", padx=(4, 10), pady=6)
+        self.stop_listening_button = ctk.CTkButton(microphone_bar, text="Detener escucha", width=132,
+                                                    fg_color=theme.AMARILLO_SOFT, hover_color=theme.AMARILLO,
+                                                    text_color=theme.AZUL, command=self._stop_listening, state="disabled")
+        self.stop_listening_button.pack(side="right", padx=4, pady=6)
+        ctk.CTkLabel(microphone_bar, textvariable=self._speech_status_var, text_color=theme.MUTED,
+                     font=(theme.FONT, 12, "bold")).pack(side="right", padx=12, pady=8)
 
         self.rows_container = ctk.CTkScrollableFrame(self, fg_color=theme.SURFACE_SOFT, corner_radius=12,
                                                       border_width=1, border_color=theme.BORDER)
@@ -548,6 +577,7 @@ class AudioColacionApp(ctk.CTk):
         self._log("IA_ACTIVADA", "Controles preparados; escucha disponible en Fase 7")
 
     def _deactivate_ai(self) -> None:
+        self._stop_listening()
         self._ai_enabled = False
         self._ai_listening = False
         self._refresh_ai_visuals()
@@ -583,6 +613,90 @@ class AudioColacionApp(ctk.CTk):
                              text_color=theme.SURFACE if mode == self._ai_mode else theme.AZUL)
         for row in self.rows:
             row.refresh_ai_status(self._ai_enabled, self._ai_listening)
+
+    def _refresh_input_devices(self) -> None:
+        try:
+            devices = list_input_devices()
+        except Exception as exc:
+            self._input_devices = {}
+            self.microphone_menu.configure(values=["No se detectaron micrófonos"])
+            self._microphone_var.set("No se detectaron micrófonos")
+            self._speech_status_var.set("No se pudo consultar el micrófono")
+            self._log("ERROR_MICROFONOS", str(exc))
+            return
+        self._input_devices = {device.label: device for device in devices}
+        labels = list(self._input_devices)
+        if not labels:
+            labels = ["No se detectaron micrófonos"]
+        self.microphone_menu.configure(values=labels)
+        self._microphone_var.set(labels[0])
+        self._speech_status_var.set(f"{len(self._input_devices)} micrófono(s) disponible(s)")
+        self._log("MICROFONOS_ACTUALIZADOS", self._speech_status_var.get())
+
+    def _start_listening(self) -> None:
+        if not self._ai_enabled:
+            messagebox.showinfo("IA deshabilitada", "Active IA antes de iniciar la escucha.")
+            return
+        selected_device = self._input_devices.get(self._microphone_var.get())
+        if not selected_device:
+            messagebox.showwarning("Micrófono", "Seleccione un micrófono de entrada válido.")
+            return
+        model_path = theme.ROOT_DIR / "models" / "vosk-es"
+        try:
+            listener = VoskListener(model_path, selected_device.index, selected_device.sample_rate)
+            listener.start()
+        except (FileNotFoundError, RuntimeError) as exc:
+            self._speech_status_var.set("No se pudo iniciar la escucha")
+            self._log("ERROR_INICIAR_ESCUCHA", str(exc))
+            messagebox.showerror("Vosk", str(exc))
+            return
+        self._speech_listener = listener
+        self._ai_listening = True
+        self._refresh_ai_visuals()
+        self.start_listening_button.configure(state="disabled")
+        self.stop_listening_button.configure(state="normal")
+        self._speech_status_var.set("Iniciando Vosk…")
+        self._log("ESCUCHA_INICIADA", selected_device.label)
+        self.after(100, self._poll_speech_events)
+
+    def _stop_listening(self) -> None:
+        listener = self._speech_listener
+        if listener:
+            listener.stop()
+        self._speech_listener = None
+        self._ai_listening = False
+        self._refresh_ai_visuals()
+        if hasattr(self, "start_listening_button"):
+            self.start_listening_button.configure(state="normal")
+            self.stop_listening_button.configure(state="disabled")
+        self._speech_status_var.set("Micrófono detenido")
+        if listener:
+            self._log("ESCUCHA_DETENIDA", "Detenida por el operador")
+
+    def _poll_speech_events(self) -> None:
+        listener = self._speech_listener
+        if not listener:
+            return
+        for event in listener.poll_events():
+            if event.kind == "partial":
+                self._last_phrase_var.set(event.text)
+            elif event.kind == "final":
+                self._last_phrase_var.set(event.text)
+                self._log("TRANSCRIPCION_FINAL", event.text)
+            elif event.kind == "status":
+                self._speech_status_var.set(event.text)
+            elif event.kind == "error":
+                self._speech_status_var.set("Error de escucha")
+                self._last_phrase_var.set(event.text)
+                self._log("ERROR_VOSK", event.text)
+            elif event.kind == "stopped":
+                self._ai_listening = False
+                self._refresh_ai_visuals()
+                self.start_listening_button.configure(state="normal")
+                self.stop_listening_button.configure(state="disabled")
+                self._speech_status_var.set(event.text)
+        if self._speech_listener is listener and listener.is_running:
+            self.after(100, self._poll_speech_events)
 
     def _play_from_hotkey(self, song_number: int) -> None:
         if song_number > len(self.rows):
@@ -640,6 +754,7 @@ class AudioColacionApp(ctk.CTk):
             return
         if self.player:
             self.player.stop()
+        self._stop_listening()
         self.hotkey_service.shutdown()
         self._log("CIERRE_APLICACION", "Cierre confirmado por el operador")
         self.destroy()

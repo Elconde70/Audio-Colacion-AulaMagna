@@ -1,6 +1,6 @@
 # Audio Colación — Aula Magna UTN Haedo
 
-Reproductor manual local para ceremonias de colación. La versión actual cubre las fases 0 a 6: selección y validación de MP3, recuperación de la preparación, reproducción única, seguridad operativa, carpeta portable, atajos para Stream Deck y preparación visual de IA.
+Reproductor manual local para ceremonias de colación. La versión actual cubre las fases 0 a 7: selección y validación de MP3, recuperación, reproducción única, seguridad operativa, carpeta portable, atajos, preparación visual de IA y transcripción local con Vosk.
 
 ## Requisitos
 
@@ -42,7 +42,11 @@ Con la dependencia opcional `keyboard` instalada, los atajos se registran global
 
 ## Preparación de IA
 
-Cada canción permite activar IA y definir una frase trigger. Los controles generales guardan el modo Manual, Supervisado o Automático, pero todavía no escuchan ni inician audio: Vosk y el micrófono se incorporan recién en la Fase 7. El reproductor manual conserva siempre el control.
+Cada canción permite activar IA y definir una frase trigger. Los controles generales guardan el modo Manual, Supervisado o Automático. El reproductor manual conserva siempre el control: Vosk solo transcribe en esta fase y no inicia audio.
+
+## Vosk y micrófono
+
+El modelo local de español debe estar en `models/vosk-es/`. Desde el panel **Micrófono Vosk**, seleccione el dispositivo (por ejemplo, Jabra Speak 510), active IA y pulse **Iniciar escucha**. Los resultados parciales y finales se muestran en “Última frase”; la captura se ejecuta en un hilo separado y no controla el reproductor. **Detener escucha** corta la captura de inmediato.
 
 ## Estructura
 
