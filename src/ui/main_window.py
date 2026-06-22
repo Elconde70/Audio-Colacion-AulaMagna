@@ -11,7 +11,9 @@ from src.audio.audio_validator import AudioValidationError, validate_playable_mp
 from src.audio.player import AudioPlayer
 from src.core.play_command_guard import PlayCommandGuard
 from src.core.state_machine import SongState, SystemState
+from src.integrations.hotkeys import HotkeyService
 from src.storage.config_repository import ConfigRepository
+from src.storage.event_manager import EventFolder, EventManager
 from src.storage.log_service import LogService
 from src.ui import theme
 from src.ui.song_row import SongRow
@@ -33,6 +35,10 @@ class AudioColacionApp(ctk.CTk):
         self.player: AudioPlayer | None = None
         self.config_repository = ConfigRepository(theme.ROOT_DIR / "config" / "app_config.json")
         self.log_service = LogService(theme.ROOT_DIR / "logs" / "actividad.log")
+        self.event_manager = EventManager(theme.ROOT_DIR / "audio" / "eventos")
+        self.event_folder: EventFolder | None = None
+        self.event_config_repository: ConfigRepository | None = None
+        self.event_log_service: LogService | None = None
         self.play_command_guard = PlayCommandGuard()
         self.rows: list[SongRow] = []
         self.active_row: SongRow | None = None
@@ -41,12 +47,22 @@ class AudioColacionApp(ctk.CTk):
         self._event_name = "Colación Aula Magna"
         self._system_status_var = ctk.StringVar(value="LISTO PARA OPERAR")
         self._validation_summary_var = ctk.StringVar(value="Sin configuración cargada")
+        self._event_status_var = ctk.StringVar(value="Evento local: todavía no se copiaron canciones")
+        self._hotkey_status_var = ctk.StringVar(value="Atajos Stream Deck: preparando respaldo")
         self._always_visible_var = ctk.BooleanVar(value=False)
         self._is_fullscreen = False
         self._logo_image: ctk.CTkImage | None = None
         self._build_layout()
         self._initialize_player()
         self._restore_saved_configuration()
+        self.hotkey_service = HotkeyService(
+            self, self._play_from_hotkey, self._stop_from_hotkey,
+            self._emergency_from_hotkey, self._reset_from_hotkey,
+        )
+        hotkey_mode = self.hotkey_service.activate()
+        self._hotkey_status_var.set(
+            f"Atajos Stream Deck ({hotkey_mode}): Ctrl+1…0 · Ctrl+Shift+S/E/R"
+        )
         self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.bind("<Escape>", self._exit_fullscreen)
         self.bind("<F11>", lambda _event: self._toggle_fullscreen())
@@ -116,6 +132,19 @@ class AudioColacionApp(ctk.CTk):
                         command=self._toggle_always_visible, fg_color=theme.AZUL, hover_color=theme.AZUL_HOVER,
                         text_color=theme.AZUL).pack(side="right", padx=12, pady=6)
 
+        event_bar = ctk.CTkFrame(self, fg_color=theme.VERDE_SOFT, corner_radius=10)
+        event_bar.pack(fill="x", padx=24, pady=(0, 12))
+        ctk.CTkLabel(event_bar, textvariable=self._event_status_var, text_color=theme.AZUL,
+                     font=(theme.FONT, 13, "bold")).pack(side="left", padx=16, pady=8)
+        ctk.CTkButton(event_bar, text="Abrir evento", width=125, fg_color=theme.SURFACE,
+                      hover_color=theme.VERDE, text_color=theme.AZUL,
+                      command=self._open_event_configuration).pack(side="right", padx=8, pady=6)
+
+        hotkey_bar = ctk.CTkFrame(self, fg_color=theme.VIOLETA_SOFT, corner_radius=10)
+        hotkey_bar.pack(fill="x", padx=24, pady=(0, 12))
+        ctk.CTkLabel(hotkey_bar, textvariable=self._hotkey_status_var, text_color=theme.AZUL,
+                     font=(theme.FONT, 13, "bold")).pack(side="left", padx=16, pady=8)
+
         self.rows_container = ctk.CTkScrollableFrame(self, fg_color=theme.SURFACE_SOFT, corner_radius=12,
                                                       border_width=1, border_color=theme.BORDER)
         self.rows_container.pack(fill="both", expand=True, padx=24, pady=(0, 24))
@@ -168,11 +197,18 @@ class AudioColacionApp(ctk.CTk):
         if not selected:
             return
         try:
-            row.choose_file(validate_playable_mp3(Path(selected)).path)
+            selected_path = validate_playable_mp3(Path(selected)).path
+            if messagebox.askyesno(
+                "Copiar al evento",
+                "¿Copiar este archivo a la carpeta local del evento?\n\n"
+                "La copia permite trasladar el evento completo a otra computadora.",
+            ):
+                selected_path = self._copy_song_to_event(selected_path, row.number)
+            row.choose_file(selected_path)
             self._save_basic_configuration()
             self._validate_configuration()
             self._log("ARCHIVO_SELECCIONADO", f"Canción {row.number}: {row.path}")
-        except AudioValidationError as exc:
+        except (AudioValidationError, OSError, RuntimeError) as exc:
             row.set_state(SongState.ERROR)
             self._log("ERROR_ARCHIVO", f"Canción {row.number}: {exc}")
             messagebox.showerror("Archivo inválido", str(exc))
@@ -264,7 +300,14 @@ class AudioColacionApp(ctk.CTk):
             for row in self.rows
         ]
         try:
-            self.config_repository.save_manual_setup(len(self.rows), self._volume_var.get(), songs, self._event_name)
+            self.config_repository.save_manual_setup(
+                len(self.rows), self._volume_var.get(), songs, self._event_name,
+                str(self.event_folder.root) if self.event_folder else None,
+            )
+            if self.event_folder and self.event_config_repository:
+                self.event_config_repository.save_manual_setup(
+                    len(self.rows), self._volume_var.get(), self._portable_songs(), self._event_name
+                )
         except OSError:
             # El operador puede seguir trabajando aun si un medio externo se desconecta.
             self._log("ERROR_GUARDADO", "No se pudo guardar la configuración")
@@ -287,6 +330,12 @@ class AudioColacionApp(ctk.CTk):
         except (TypeError, ValueError):
             count = 8
         self._event_name = str(saved.get("event_name") or "Colación Aula Magna")
+        saved_event_directory = saved.get("event_directory")
+        if isinstance(saved_event_directory, str) and Path(saved_event_directory).is_dir():
+            try:
+                self._set_event_folder(Path(saved_event_directory))
+            except OSError as exc:
+                self._log("ERROR_CARPETA_EVENTO", str(exc))
         try:
             volume = max(0, min(100, int(saved.get("general_volume", 80))))
         except (TypeError, ValueError):
@@ -306,7 +355,7 @@ class AudioColacionApp(ctk.CTk):
             saved_song = songs_by_number.get(row.number)
             if not saved_song or not saved_song.get("path"):
                 continue
-            path = Path(str(saved_song["path"]))
+            path = self._resolve_song_path(str(saved_song["path"]))
             display_name = str(saved_song.get("display_name") or path.name)
             try:
                 row.choose_file(validate_playable_mp3(path).path)
@@ -314,6 +363,108 @@ class AudioColacionApp(ctk.CTk):
                 row.restore_invalid_file(path, display_name, "ERROR")
         self._validate_configuration()
         self._set_system_state(SystemState.LISTO, "CONFIGURACIÓN RECUPERADA · LISTO")
+
+    def _copy_song_to_event(self, source: Path, song_number: int) -> Path:
+        if not self.event_folder:
+            self._set_event_folder(self.event_manager.ensure_event(self._event_name).root)
+        if not self.event_folder:
+            raise RuntimeError("No se pudo crear la carpeta local del evento.")
+        copied_path = self.event_manager.copy_song(self.event_folder, source, song_number)
+        self._event_status_var.set(f"Evento local: {self.event_folder.root.name}")
+        self._log("ARCHIVO_COPIADO_EVENTO", f"Canción {song_number}: {copied_path}")
+        return copied_path
+
+    def _set_event_folder(self, event_root: Path) -> None:
+        songs = event_root / "canciones"
+        logs = event_root / "logs"
+        songs.mkdir(parents=True, exist_ok=True)
+        logs.mkdir(parents=True, exist_ok=True)
+        self.event_folder = EventFolder(event_root, songs, logs, event_root / "configuracion.json")
+        self.event_config_repository = ConfigRepository(self.event_folder.config_path)
+        self.event_log_service = LogService(self.event_folder.logs / "actividad.log")
+        self._event_status_var.set(f"Evento local: {event_root.name}")
+
+    def _portable_songs(self) -> list[dict[str, object]]:
+        portable_songs: list[dict[str, object]] = []
+        for row in self.rows:
+            stored_path: str | None = str(row.path) if row.path else None
+            if row.path and self.event_folder:
+                try:
+                    stored_path = row.path.relative_to(self.event_folder.root).as_posix()
+                except ValueError:
+                    # Un archivo no copiado conserva su ruta absoluta para no ocultar el riesgo operativo.
+                    stored_path = str(row.path)
+            portable_songs.append(
+                {
+                    "number": row.number,
+                    "path": stored_path,
+                    "display_name": row.path.name if row.path else None,
+                    "ai_enabled": False,
+                    "trigger": "",
+                }
+            )
+        return portable_songs
+
+    def _resolve_song_path(self, stored_path: str) -> Path:
+        if self.event_folder:
+            return self.event_manager.resolve_song_path(self.event_folder.root, stored_path)
+        return Path(stored_path)
+
+    def _open_event_configuration(self) -> None:
+        selected = filedialog.askopenfilename(
+            title="Abrir configuración portable del evento",
+            initialdir=theme.ROOT_DIR / "audio" / "eventos",
+            filetypes=[("Configuración de evento", "configuracion.json"), ("Archivos JSON", "*.json")],
+        )
+        if not selected:
+            return
+        repository = ConfigRepository(Path(selected))
+        try:
+            saved = repository.load_manual_setup()
+            if not saved:
+                raise ValueError("La configuración del evento está vacía.")
+            self._set_event_folder(Path(selected).parent)
+            self._apply_external_configuration(saved)
+            self._log("EVENTO_ABIERTO", str(selected))
+        except (OSError, ValueError) as exc:
+            self._log("ERROR_ABRIR_EVENTO", str(exc))
+            messagebox.showerror("No se pudo abrir el evento", str(exc))
+
+    def _apply_external_configuration(self, saved: dict[str, object]) -> None:
+        """Aplica una configuración portable recién abierta, resolviendo rutas relativas."""
+        try:
+            count = int(saved.get("song_count", 8))
+            if not self.MIN_SONGS <= count <= self.MAX_SONGS:
+                raise ValueError
+        except (TypeError, ValueError):
+            raise ValueError("La cantidad de canciones del evento es inválida.")
+        self._event_name = str(saved.get("event_name") or "Colación Aula Magna")
+        self._count_var.set(str(count))
+        try:
+            volume = max(0, min(100, int(saved.get("general_volume", 80))))
+        except (TypeError, ValueError):
+            volume = 80
+        self._volume_var.set(volume)
+        self.volume_label.configure(text=f"{volume}%")
+        if self.player:
+            self.player.set_volume(volume)
+        self.generate_rows(persist=False)
+        songs = saved.get("songs", [])
+        songs_by_number = {
+            item.get("number"): item for item in songs if isinstance(item, dict) and isinstance(item.get("number"), int)
+        }
+        for row in self.rows:
+            saved_song = songs_by_number.get(row.number)
+            if not saved_song or not saved_song.get("path"):
+                continue
+            path = self._resolve_song_path(str(saved_song["path"]))
+            display_name = str(saved_song.get("display_name") or path.name)
+            try:
+                row.choose_file(validate_playable_mp3(path).path)
+            except AudioValidationError:
+                row.restore_invalid_file(path, display_name, "ERROR")
+        self._validate_configuration()
+        self._save_basic_configuration()
 
     def _validate_configuration(self, show_message: bool = False) -> None:
         """Verifica archivos disponibles y muestra una síntesis clara para el operador."""
@@ -345,6 +496,28 @@ class AudioColacionApp(ctk.CTk):
     def _release_play_controls(self) -> None:
         emergency_active = self.player is not None and self.player.emergency_active
         self._set_play_controls_enabled(not emergency_active)
+
+    def _play_from_hotkey(self, song_number: int) -> None:
+        if song_number > len(self.rows):
+            self._log("ATAJO_SIN_FILA", f"Ctrl para canción {song_number}: fila inexistente")
+            return
+        row = self.rows[song_number - 1]
+        if not row.path or not row.valid_audio:
+            self._log("ATAJO_SIN_ARCHIVO", f"Canción {song_number}: no está preparada")
+            return
+        self._log("ATAJO_CANCION", f"Canción {song_number}")
+        self.play_row(row)
+
+    def _stop_from_hotkey(self) -> None:
+        self.stop_all(action="ATAJO_STOP_GENERAL", detail="Ctrl+Shift+S")
+
+    def _emergency_from_hotkey(self) -> None:
+        self._log("ATAJO_EMERGENCIA", "Ctrl+Shift+E")
+        self.emergency()
+
+    def _reset_from_hotkey(self) -> None:
+        self._log("ATAJO_RESTABLECER", "Ctrl+Shift+R")
+        self.reset_emergency()
 
     def _maximize_window(self) -> None:
         try:
@@ -380,12 +553,15 @@ class AudioColacionApp(ctk.CTk):
             return
         if self.player:
             self.player.stop()
+        self.hotkey_service.shutdown()
         self._log("CIERRE_APLICACION", "Cierre confirmado por el operador")
         self.destroy()
 
     def _log(self, action: str, detail: str = "") -> None:
         try:
             self.log_service.record(action, detail)
+            if self.event_log_service:
+                self.event_log_service.record(action, detail)
         except OSError:
             # El log no puede bloquear los controles operativos en una ceremonia.
             return

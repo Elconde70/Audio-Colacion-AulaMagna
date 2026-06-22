@@ -1,6 +1,6 @@
 # Audio Colación — Aula Magna UTN Haedo
 
-Reproductor manual local para ceremonias de colación. La versión actual cubre las fases 0 a 3: selección y validación de MP3, recuperación de la preparación, reproducción única, controles de detención, emergencia y seguridad operativa.
+Reproductor manual local para ceremonias de colación. La versión actual cubre las fases 0 a 5: selección y validación de MP3, recuperación de la preparación, reproducción única, seguridad operativa, carpeta portable del evento y atajos para Stream Deck.
 
 ## Requisitos
 
@@ -28,6 +28,17 @@ python app.py
 La selección se guarda automáticamente en `config/app_config.json`. Al abrir la aplicación se recuperan las filas y el volumen; cada MP3 se vuelve a validar por existencia, carga y duración. Los archivos inválidos quedan marcados como `ERROR`, sin impedir que el resto del sistema opere.
 
 Las acciones operativas se registran en `logs/actividad.log`. El botón Play tiene un bloqueo global de un segundo para prevenir dobles pulsaciones; `Esc` sale de pantalla completa sin cerrar la aplicación.
+
+Al seleccionar un MP3, el operador puede copiarlo a una carpeta local de evento dentro de `audio/eventos/`. Allí se crea `canciones/`, `logs/` y `configuracion.json`; este último usa rutas relativas para los audios copiados. Use **Abrir evento** para cargar esa configuración en otra computadora.
+
+## Atajos de respaldo
+
+- `Ctrl+1` a `Ctrl+9`: canciones 1 a 9; `Ctrl+0`: canción 10.
+- `Ctrl+Shift+S`: detener todo.
+- `Ctrl+Shift+E`: emergencia.
+- `Ctrl+Shift+R`: restablecer.
+
+Con la dependencia opcional `keyboard` instalada, los atajos se registran globalmente; si Windows no permite el hook, funcionan con la aplicación enfocada. Se pueden asignar directamente a botones de un Stream Deck.
 
 ## Estructura
 

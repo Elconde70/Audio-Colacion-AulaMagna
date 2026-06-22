@@ -19,6 +19,7 @@ class ConfigRepository:
         volume: int,
         songs: list[dict[str, Any]],
         event_name: str = "Colación Aula Magna",
+        event_directory: str | None = None,
     ) -> None:
         payload = {
             "version": 2,
@@ -28,6 +29,8 @@ class ConfigRepository:
             "ai_enabled": False,
             "songs": songs,
         }
+        if event_directory:
+            payload["event_directory"] = event_directory
         self._config_path.parent.mkdir(parents=True, exist_ok=True)
         temporary_path = self._config_path.with_suffix(".tmp")
         temporary_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")

@@ -29,3 +29,11 @@ class ConfigRepositoryTests(unittest.TestCase):
             self.assertIsNotNone(loaded)
             self.assertEqual("Colación 2026", loaded["event_name"])
             self.assertEqual(2, loaded["song_count"])
+
+    def test_saves_optional_event_directory(self) -> None:
+        with TemporaryDirectory() as directory:
+            config_path = Path(directory) / "app_config.json"
+            repository = ConfigRepository(config_path)
+            repository.save_manual_setup(1, 80, [], event_directory="D:/evento")
+
+            self.assertEqual("D:/evento", repository.load_manual_setup()["event_directory"])
