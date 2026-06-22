@@ -80,6 +80,9 @@ class AudioColacionApp(ctk.CTk):
         self.hotkey_service = HotkeyService(
             self, self._play_from_hotkey, self._stop_from_hotkey,
             self._emergency_from_hotkey, self._reset_from_hotkey,
+            self._activate_ai_from_hotkey, self._deactivate_ai_from_hotkey,
+            self._manual_mode_from_hotkey, self._supervised_mode_from_hotkey,
+            self._automatic_mode_from_hotkey,
         )
         hotkey_mode = self.hotkey_service.activate()
         self._hotkey_status_var.set(
@@ -633,6 +636,10 @@ class AudioColacionApp(ctk.CTk):
         self._set_play_controls_enabled(not emergency_active)
 
     def _activate_ai(self) -> None:
+        if self.player and self.player.is_playing():
+            self._speech_status_var.set("IA no puede activarse durante una reproducción")
+            self._log("IA_ACTIVACION_BLOQUEADA", "Hay audio en reproducción")
+            return
         self._ai_enabled = True
         self._ai_listening = False
         self._refresh_ai_visuals()
@@ -941,6 +948,26 @@ class AudioColacionApp(ctk.CTk):
     def _reset_from_hotkey(self) -> None:
         self._log("ATAJO_RESTABLECER", "Ctrl+Shift+R")
         self.reset_emergency()
+
+    def _activate_ai_from_hotkey(self) -> None:
+        self._log("ATAJO_ACTIVAR_IA", "Ctrl+Shift+A")
+        self._activate_ai()
+
+    def _deactivate_ai_from_hotkey(self) -> None:
+        self._log("ATAJO_DESACTIVAR_IA", "Ctrl+Shift+D")
+        self._deactivate_ai()
+
+    def _manual_mode_from_hotkey(self) -> None:
+        self._log("ATAJO_MODO_MANUAL", "Ctrl+Shift+M")
+        self._set_ai_mode("manual")
+
+    def _supervised_mode_from_hotkey(self) -> None:
+        self._log("ATAJO_MODO_SUPERVISADO", "Ctrl+Shift+U")
+        self._set_ai_mode("supervisado")
+
+    def _automatic_mode_from_hotkey(self) -> None:
+        self._log("ATAJO_MODO_AUTOMATICO", "Ctrl+Shift+O")
+        self._set_ai_mode("automatico")
 
     def _maximize_window(self) -> None:
         try:
