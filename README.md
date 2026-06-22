@@ -1,6 +1,6 @@
 # Audio Colación — Aula Magna UTN Haedo
 
-Reproductor manual local para ceremonias de colación. La versión actual cubre las fases 0 a 7: selección y validación de MP3, recuperación, reproducción única, seguridad operativa, carpeta portable, atajos, preparación visual de IA y transcripción local con Vosk.
+Reproductor manual local para ceremonias de colación. La versión actual cubre las fases 0 a 10: selección y validación de MP3, recuperación, reproducción única, seguridad operativa, carpeta portable, atajos, IA visual, Vosk, triggers, modo supervisado y automático protegido.
 
 ## Requisitos
 
@@ -47,6 +47,12 @@ Cada canción permite activar IA y definir una frase trigger. Los controles gene
 ## Vosk y micrófono
 
 El modelo local de español debe estar en `models/vosk-es/`. Desde el panel **Micrófono Vosk**, seleccione el dispositivo (por ejemplo, Jabra Speak 510), active IA y pulse **Iniciar escucha**. Los resultados parciales y finales se muestran en “Última frase”; la captura se ejecuta en un hilo separado y no controla el reproductor. **Detener escucha** corta la captura de inmediato.
+
+Los triggers se comparan solo contra transcripciones finales, sin distinción de mayúsculas, tildes o puntuación. Una coincidencia marca la fila como **TRIGGER DETECTADO** y requiere confirmación manual; no reproduce audio en esta fase.
+
+En **Modo Supervisado**, solo una canción queda pendiente: su botón Play parpadea y el operador debe pulsarlo para confirmar la reproducción. Emergencia, detener todo, detener escucha o volver a Modo Manual cancelan la confirmación pendiente.
+
+En **Modo Automático**, un trigger válido detiene Vosk, vacía su búfer, detiene el audio previo y ejecuta una única canción. La fila queda como `EJECUTADA`, IA se desactiva y la canción no puede repetirse hasta pulsar **Rearmar**. El modo manual continúa disponible en todo momento.
 
 ## Estructura
 

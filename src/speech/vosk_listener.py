@@ -83,6 +83,14 @@ class VoskListener:
             except Empty:
                 return events
 
+    def clear_audio_buffer(self) -> None:
+        """Descarta bloques pendientes al detener Vosk antes de iniciar audio."""
+        while True:
+            try:
+                self._audio_blocks.get_nowait()
+            except Empty:
+                return
+
     def _emit(self, kind: SpeechEventKind, text: str) -> None:
         self._events.put(SpeechEvent(kind=kind, text=text))
 

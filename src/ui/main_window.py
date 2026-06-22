@@ -10,12 +10,15 @@ import customtkinter as ctk
 from src.audio.audio_validator import AudioValidationError, validate_playable_mp3
 from src.audio.player import AudioPlayer
 from src.core.play_command_guard import PlayCommandGuard
+from src.core.automatic_trigger import AutomaticTriggerController
 from src.core.state_machine import SongState, SystemState
+from src.core.supervised_trigger import SupervisedTriggerController
 from src.integrations.hotkeys import HotkeyService
 from src.storage.config_repository import ConfigRepository
 from src.storage.event_manager import EventFolder, EventManager
 from src.storage.log_service import LogService
 from src.speech.vosk_listener import AudioInputDevice, VoskListener, list_input_devices
+from src.speech.trigger_matcher import TriggerCandidate, TriggerMatch, find_trigger_matches
 from src.ui import theme
 from src.ui.song_row import SongRow
 
@@ -41,6 +44,8 @@ class AudioColacionApp(ctk.CTk):
         self.event_config_repository: ConfigRepository | None = None
         self.event_log_service: LogService | None = None
         self.play_command_guard = PlayCommandGuard()
+        self.automatic_trigger = AutomaticTriggerController()
+        self.supervised_trigger = SupervisedTriggerController()
         self.rows: list[SongRow] = []
         self.active_row: SongRow | None = None
         self._volume_var = ctk.IntVar(value=80)
@@ -59,6 +64,7 @@ class AudioColacionApp(ctk.CTk):
         self._last_phrase_var = ctk.StringVar(value="Sin reconocimiento de voz (Fase 7)")
         self._microphone_var = ctk.StringVar(value="No se detectaron micrófonos")
         self._speech_status_var = ctk.StringVar(value="Micrófono detenido")
+        self._supervision_status_var = ctk.StringVar(value="Supervisión IA: sin trigger pendiente")
         self._always_visible_var = ctk.BooleanVar(value=False)
         self._is_fullscreen = False
         self._logo_image: ctk.CTkImage | None = None
@@ -183,6 +189,11 @@ class AudioColacionApp(ctk.CTk):
         ctk.CTkEntry(ai_mode_bar, textvariable=self._last_phrase_var, state="disabled", width=310,
                      font=(theme.FONT, 12)).pack(side="left", padx=4, pady=6)
 
+        supervision_bar = ctk.CTkFrame(self, fg_color=theme.AMARILLO_SOFT, corner_radius=10)
+        supervision_bar.pack(fill="x", padx=24, pady=(0, 12))
+        ctk.CTkLabel(supervision_bar, textvariable=self._supervision_status_var, text_color=theme.AZUL,
+                     font=(theme.FONT, 13, "bold")).pack(side="left", padx=16, pady=8)
+
         microphone_bar = ctk.CTkFrame(self, fg_color=theme.CELESTE_SOFT, corner_radius=10)
         microphone_bar.pack(fill="x", padx=24, pady=(0, 12))
         ctk.CTkLabel(microphone_bar, text="Micrófono Vosk", text_color=theme.AZUL,
@@ -243,10 +254,11 @@ class AudioColacionApp(ctk.CTk):
         for row in self.rows:
             row.destroy()
         self.rows.clear()
+        self.automatic_trigger = AutomaticTriggerController()
         self.active_row = None
         for number in range(1, count + 1):
             row = SongRow(self.rows_container, number, self.choose_file, self.play_row, self.stop_row,
-                          self._on_song_ai_configuration_changed)
+                          self._on_song_ai_configuration_changed, self._on_song_ai_rearm)
             row.pack(fill="x", padx=12, pady=6)
             self.rows.append(row)
         if persist:
@@ -289,6 +301,11 @@ class AudioColacionApp(ctk.CTk):
         self._set_play_controls_enabled(False)
         self.after(self.PLAY_LOCK_MS, self._release_play_controls)
         try:
+            confirmed_trigger = self.supervised_trigger.confirm(row.number)
+            if confirmed_trigger:
+                row.clear_trigger_detection()
+                self._supervision_status_var.set(f"Confirmado · canción {row.number} en reproducción")
+                self._log("TRIGGER_CONFIRMADO", f"Canción {row.number}: {confirmed_trigger.trigger}")
             if self.active_row and self.active_row is not row:
                 self.active_row.set_state(SongState.DETENIDA)
             self.player.play(row.path)
@@ -309,6 +326,7 @@ class AudioColacionApp(ctk.CTk):
             self._log("STOP_CANCION", f"Canción {row.number}: no estaba en reproducción")
 
     def stop_all(self, action: str = "STOP_GENERAL", detail: str = "Detención solicitada por el operador") -> None:
+        self._clear_pending_trigger("cancelado por detención")
         if self.player:
             self.player.stop()
         if self.active_row:
@@ -319,6 +337,7 @@ class AudioColacionApp(ctk.CTk):
         self._log(action, detail)
 
     def emergency(self) -> None:
+        self._clear_pending_trigger("cancelado por emergencia")
         if self.player:
             self.player.emergency_stop()
         if self.active_row:
@@ -360,6 +379,7 @@ class AudioColacionApp(ctk.CTk):
                 "display_name": row.path.name if row.path else None,
                 "ai_enabled": row.ai_enabled,
                 "trigger": row.trigger,
+                "ai_executed": row.auto_executed,
             }
             for row in self.rows
         ]
@@ -428,7 +448,11 @@ class AudioColacionApp(ctk.CTk):
                 row.choose_file(validate_playable_mp3(path).path)
             except AudioValidationError as exc:
                 row.restore_invalid_file(path, display_name, "ERROR")
-            row.set_ai_configuration(bool(saved_song.get("ai_enabled", False)), str(saved_song.get("trigger") or ""))
+            self.automatic_trigger.restore_executed(row.number, bool(saved_song.get("ai_executed", False)))
+            row.set_ai_configuration(
+                bool(saved_song.get("ai_enabled", False)), str(saved_song.get("trigger") or ""),
+                bool(saved_song.get("ai_executed", False)),
+            )
         self._validate_configuration()
         self._refresh_ai_visuals()
         self._set_system_state(SystemState.LISTO, "CONFIGURACIÓN RECUPERADA · LISTO")
@@ -470,6 +494,7 @@ class AudioColacionApp(ctk.CTk):
                     "display_name": row.path.name if row.path else None,
                     "ai_enabled": row.ai_enabled,
                     "trigger": row.trigger,
+                    "ai_executed": row.auto_executed,
                 }
             )
         return portable_songs
@@ -533,7 +558,11 @@ class AudioColacionApp(ctk.CTk):
                 row.choose_file(validate_playable_mp3(path).path)
             except AudioValidationError:
                 row.restore_invalid_file(path, display_name, "ERROR")
-            row.set_ai_configuration(bool(saved_song.get("ai_enabled", False)), str(saved_song.get("trigger") or ""))
+            self.automatic_trigger.restore_executed(row.number, bool(saved_song.get("ai_executed", False)))
+            row.set_ai_configuration(
+                bool(saved_song.get("ai_enabled", False)), str(saved_song.get("trigger") or ""),
+                bool(saved_song.get("ai_executed", False)),
+            )
         self._validate_configuration()
         self._refresh_ai_visuals()
         self._save_basic_configuration()
@@ -578,6 +607,7 @@ class AudioColacionApp(ctk.CTk):
 
     def _deactivate_ai(self) -> None:
         self._stop_listening()
+        self._clear_pending_trigger("cancelado al desactivar IA")
         self._ai_enabled = False
         self._ai_listening = False
         self._refresh_ai_visuals()
@@ -588,6 +618,8 @@ class AudioColacionApp(ctk.CTk):
         if mode not in {"manual", "supervisado", "automatico"}:
             return
         self._ai_mode = mode
+        if mode == "manual":
+            self._clear_pending_trigger("cancelado al volver a modo manual")
         self._refresh_ai_visuals()
         self._save_basic_configuration()
         self._log("MODO_IA", f"Modo seleccionado: {mode}")
@@ -595,6 +627,13 @@ class AudioColacionApp(ctk.CTk):
     def _on_song_ai_configuration_changed(self, _row: SongRow) -> None:
         self._refresh_ai_visuals()
         self._save_basic_configuration()
+
+    def _on_song_ai_rearm(self, row: SongRow) -> None:
+        row.rearm_ai()
+        self.automatic_trigger.rearm(row.number)
+        self._refresh_ai_visuals()
+        self._save_basic_configuration()
+        self._log("IA_REARMADA", f"Canción {row.number} habilitada nuevamente para IA")
 
     def _set_ai_settings_from_configuration(self, saved: dict[str, object]) -> None:
         self._ai_enabled = bool(saved.get("ai_enabled", False))
@@ -663,8 +702,10 @@ class AudioColacionApp(ctk.CTk):
         listener = self._speech_listener
         if listener:
             listener.stop()
+            listener.clear_audio_buffer()
         self._speech_listener = None
         self._ai_listening = False
+        self._clear_pending_trigger("cancelado al detener escucha")
         self._refresh_ai_visuals()
         if hasattr(self, "start_listening_button"):
             self.start_listening_button.configure(state="normal")
@@ -683,6 +724,7 @@ class AudioColacionApp(ctk.CTk):
             elif event.kind == "final":
                 self._last_phrase_var.set(event.text)
                 self._log("TRANSCRIPCION_FINAL", event.text)
+                self._evaluate_triggers(event.text)
             elif event.kind == "status":
                 self._speech_status_var.set(event.text)
             elif event.kind == "error":
@@ -697,6 +739,84 @@ class AudioColacionApp(ctk.CTk):
                 self._speech_status_var.set(event.text)
         if self._speech_listener is listener and listener.is_running:
             self.after(100, self._poll_speech_events)
+
+    def _evaluate_triggers(self, recognized_text: str) -> None:
+        """Marca coincidencias visuales sin iniciar reproducción: la confirmación llega en Fase 9."""
+        if not (self._ai_enabled and self._ai_listening):
+            return
+        candidates = [
+            TriggerCandidate(row.number, row.trigger)
+            for row in self.rows
+            if row.ai_enabled and row.valid_audio and row.trigger
+            and (self._ai_mode != "automatico" or self.automatic_trigger.can_execute(row.number))
+        ]
+        matches = find_trigger_matches(recognized_text, candidates)
+        if not matches:
+            return
+        if self._ai_mode == "automatico":
+            self._execute_automatic_trigger(matches[0])
+            return
+        requires_confirmation = self._ai_mode == "supervisado"
+        if not requires_confirmation:
+            for match in matches:
+                self.rows[match.song_number - 1].mark_trigger_detected()
+                self._log("TRIGGER_DETECTADO", f"Canción {match.song_number}: {match.trigger}")
+            self._speech_status_var.set(f"{len(matches)} trigger(s) detectado(s) · modo manual")
+            return
+        selected_match = matches[0]
+        previous_match = self.supervised_trigger.set_pending(selected_match)
+        if previous_match and previous_match.song_number != selected_match.song_number:
+            previous_row = self.rows[previous_match.song_number - 1]
+            previous_row.clear_trigger_detection()
+            previous_row.refresh_ai_status(self._ai_enabled, self._ai_listening)
+        row = self.rows[selected_match.song_number - 1]
+        row.mark_trigger_detected(request_confirmation=True)
+        self._log("TRIGGER_DETECTADO", f"Canción {selected_match.song_number}: {selected_match.trigger}")
+        self._supervision_status_var.set(
+            f"TRIGGER DETECTADO · canción {selected_match.song_number} · pulse Play para confirmar"
+        )
+        self._speech_status_var.set("Confirmación manual requerida · no se inició audio")
+
+    def _execute_automatic_trigger(self, match: TriggerMatch) -> None:
+        """Fase 10: corta Vosk, limpia cola y ejecuta exactamente una canción armada."""
+        row = self.rows[match.song_number - 1]
+        if not row.can_auto_execute or not self.automatic_trigger.can_execute(row.number):
+            self._log("TRIGGER_BLOQUEADO", f"Canción {row.number} ya fue ejecutada o no está armada")
+            return
+        self._speech_status_var.set(f"Trigger automático · canción {row.number} · deteniendo escucha")
+        self._stop_listening()
+        self.stop_all(action="AUTO_STOP_PREVIO", detail=f"Antes de canción {row.number}")
+        try:
+            if not self.player:
+                raise RuntimeError("No hay salida de audio disponible.")
+            self._set_play_controls_enabled(False)
+            self.after(self.PLAY_LOCK_MS, self._release_play_controls)
+            self.player.play(row.path)
+            self.active_row = row
+            row.set_state(SongState.REPRODUCIENDO)
+            row.mark_ai_executed()
+            self.automatic_trigger.mark_executed(row.number)
+            self._ai_enabled = False
+            self._ai_listening = False
+            self._refresh_ai_visuals()
+            self._set_system_state(SystemState.REPRODUCIENDO, f"AUTOMÁTICO · CANCIÓN {row.number}")
+            self._speech_status_var.set("IA desactivada · reactivación manual requerida")
+            self._save_basic_configuration()
+            self._log("PLAY_AUTOMATICO", f"Canción {row.number}: {match.trigger}")
+        except (RuntimeError, AudioValidationError) as exc:
+            self._log("ERROR_PLAY_AUTOMATICO", f"Canción {row.number}: {exc}")
+            self._speech_status_var.set("Error al ejecutar automático")
+            messagebox.showerror("Reproducción automática", str(exc))
+
+    def _clear_pending_trigger(self, reason: str) -> None:
+        pending = self.supervised_trigger.clear()
+        if not pending:
+            return
+        row = self.rows[pending.song_number - 1]
+        row.clear_trigger_detection()
+        row.refresh_ai_status(self._ai_enabled, self._ai_listening)
+        self._supervision_status_var.set(f"Supervisión IA: {reason}")
+        self._log("TRIGGER_CANCELADO", f"Canción {pending.song_number}: {reason}")
 
     def _play_from_hotkey(self, song_number: int) -> None:
         if song_number > len(self.rows):

@@ -28,3 +28,11 @@ class VoskListenerTests(unittest.TestCase):
 
             with self.assertRaises(FileNotFoundError):
                 listener.start()
+
+    def test_clears_pending_audio_buffer(self) -> None:
+        with TemporaryDirectory() as directory:
+            listener = VoskListener(Path(directory), device_index=0)
+            listener._audio_blocks.put(b"stale")
+
+            listener.clear_audio_buffer()
+            self.assertTrue(listener._audio_blocks.empty())
